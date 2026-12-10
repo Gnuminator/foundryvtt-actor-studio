@@ -18,6 +18,12 @@ const BROWSE_TARGET_SELECTOR = [
   'a[data-action="browse"]'
 ].join(', ');
 
+// jQuery/Sizzle does not support CSS `[attr*=value i]` case-insensitive flags.
+const FORCE_TAKE_AVERAGE_CHECKBOX_ARIA_LABEL_PATTERNS = [
+  /average/i,
+  /hit\s*points?/i
+];
+
 const FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG = {
   default: {
     checkboxSelectors: [
@@ -102,7 +108,7 @@ const FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG = {
 
 const isAppElementAppended = (appId) => {
   const panelElement = $('#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .content');
-  return panelElement.find(`[data-appid="${appId}"]`).length > 0;
+  return panelElement.find(`[gas-appid="${appId}"]`).length > 0;
 };
 
 const getLevelProgressionForSubtitle = (currentProcess, subtitleText) => {
@@ -252,6 +258,17 @@ const getForceTakeAverageSelectorConfig = () => {
   };
 };
 
+const findForceTakeAverageCheckboxesByAriaLabel = (element) => {
+  if (!element?.find) {
+    return $();
+  }
+
+  return element.find('dnd5e-checkbox').filter((_, node) => {
+    const label = node?.getAttribute?.('aria-label') ?? '';
+    return FORCE_TAKE_AVERAGE_CHECKBOX_ARIA_LABEL_PATTERNS.some((pattern) => pattern.test(label));
+  });
+};
+
 const hasForceTakeAverageTargets = (element, selectorConfig) => {
   const selectors = [
     ...(selectorConfig.checkboxSelectors ?? []),
@@ -262,7 +279,11 @@ const hasForceTakeAverageTargets = (element, selectorConfig) => {
     ...(selectorConfig.rollButtonSelectors ?? [])
   ].filter(Boolean);
 
-  return selectors.some((selector) => element.find(selector).length > 0);
+  if (selectors.some((selector) => element.find(selector).length > 0)) {
+    return true;
+  }
+
+  return findForceTakeAverageCheckboxesByAriaLabel(element).length > 0;
 };
 
 const includesHitPoints = (value) => {
@@ -383,8 +404,12 @@ const applyForceTakeAverageSelection = (element, selectorConfig) => {
     ensureForcedAverageOverlay(controlElement);
   };
 
-  for (const selector of selectorConfig.checkboxSelectors) {
-    const checkboxes = element.find(selector);
+  const checkboxCollections = [
+    ...(selectorConfig.checkboxSelectors ?? []).map((selector) => element.find(selector)),
+    findForceTakeAverageCheckboxesByAriaLabel(element)
+  ];
+
+  for (const checkboxes of checkboxCollections) {
     if (checkboxes.length) {
       foundTarget = true;
       foundSelectionTarget = true;

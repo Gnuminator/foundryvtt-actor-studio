@@ -120,7 +120,11 @@ function usageTracking() {
     config: true,
     type: Boolean,
     default: false,
-    onChange: (value) => {
+    // User-scoped settings are Setting documents synced to every client. Foundry
+    // calls onChange on all clients, so only act for the user who made the change.
+    onChange: (value, _options, userId) => {
+      if (userId !== game.userId) return;
+
       if (!value) {
         return showSettingsConfirm({
           title: 'Disable Usage Tracking?',

@@ -13,6 +13,8 @@
     illuminatedDescription, safeGetSetting,
     isSelectionAutomationEnabled,
     getSelectionAutomationValue,
+    createSelectionRequestGuard,
+    canCommitSelectionWrite,
   } from "~/src/helpers/Utility.js";
 
 
@@ -68,6 +70,9 @@
       "_id",
     ]),
     filteredClassIndex;
+  // Guards against out-of-order async loads when the user changes selection quickly.
+  const classSelectionGuard = createSelectionRequestGuard();
+  const subclassSelectionGuard = createSelectionRequestGuard();
 
   const showPackLabelInSelect = safeGetSetting(
     MODULE_ID,
@@ -141,6 +146,14 @@
     // The tab re-runs this on every mount with the class that is already chosen. That is not a
     // change, so it must not wipe the Equipment tab picks (focus, tools, weapons) or the gold roll.
     const classUnchanged = !!option && option === $characterClass?.uuid;
+    const isCurrent = classSelectionGuard.begin();
+    // Invalidate any in-flight subclass loads when the class changes.
+    subclassSelectionGuard.invalidate();
+
+    // Dropdown updates immediately; keep local value in sync for reactive write guards.
+    classValue = option;
+    selectedCharacterClass = option;
+
     // Reset workflow state when class changes
     const fsm = window.GAS?.workflowFSM;
     if (fsm) {
@@ -160,26 +173,24 @@
     if (!classUnchanged) goldRoll.set(0);
 
     const selectedClass = await fromUuid(option);
+    if (!isCurrent()) return;
     window.GAS.log.d('handleSelectClass', selectedClass);
 
-
-
-
     $characterClass = selectedClass;
-    selectedCharacterClass = option;
-    if(!classValue) {
-      classValue = option;
-    }
 
     if (!classUnchanged) clearEquipmentSelections();
 
     await tick();
+    if (!isCurrent()) return;
     subClassesIndex = await getFilteredSubclassIndex();
+    if (!isCurrent()) return;
     $subClassesForClass = subClassesIndex;
     // window.GAS.log.d('subClassesForClass', $subClassesForClass);
 
     await tick();
+    if (!isCurrent()) return;
     await importClassAdvancements();
+    if (!isCurrent()) return;
     await updateClassRichHTML();
   };
 
@@ -188,8 +199,15 @@
       richHTML = "";
       return;
     }
-    const descriptionHtml = $characterClass?.system?.description?.value || "";
-    richHTML = await illuminatedDescription(descriptionHtml, $characterClass);
+    const currentClass = $characterClass;
+    const classUuid = currentClass.uuid;
+    // `classValue` is the pending dropdown selection; skip if user already picked another class.
+    if (!canCommitSelectionWrite(classUuid, classValue)) return;
+    const descriptionHtml = currentClass?.system?.description?.value || "";
+    const nextRichHTML = await illuminatedDescription(descriptionHtml, currentClass);
+    if ($characterClass?.uuid !== classUuid) return;
+    if (!canCommitSelectionWrite(classUuid, classValue)) return;
+    richHTML = nextRichHTML;
     Hooks.call("gas.richhtmlReady", richHTML);
   }
 
@@ -214,19 +232,26 @@
   };
 
   const handleSelectSubClass = async (option) => {
+    const isCurrent = subclassSelectionGuard.begin();
     const selectedSubClass = await fromUuid(option);
+    if (!isCurrent()) return;
+
     $characterSubClass = selectedSubClass;
     activeSubClass = option;
     if(!subclassValue) {
       subclassValue = option;
     }
     await tick();
+    if (!isCurrent()) return;
     importClassAdvancements();
     importSubClassAdvancements();
-    richSubClassHTML = await illuminatedDescription(
-      $characterSubClass.system.description.value,
-      $characterSubClass,
+    const descriptionHtml = selectedSubClass?.system?.description?.value || "";
+    const nextRichHTML = await illuminatedDescription(
+      descriptionHtml,
+      selectedSubClass,
     );
+    if (!isCurrent()) return;
+    richSubClassHTML = nextRichHTML;
   };
 
   const importSubClassAdvancements = async () => {

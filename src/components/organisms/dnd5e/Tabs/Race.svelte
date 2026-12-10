@@ -12,7 +12,9 @@
     illuminatedDescription,
     isSelectionAutomationEnabled,
     getSelectionAutomationValue,
-    getDndRulesVersion
+    getDndRulesVersion,
+    createSelectionRequestGuard,
+    canCommitSelectionWrite,
   } from "~/src/helpers/Utility.js";
   import { safeGetSetting } from '~/src/helpers/Utility';
   import { hideSupersededItems } from "~/src/helpers/editionFilter";
@@ -39,6 +41,8 @@
   let active = null,
     value = null,
     richHTML = "";
+  // Guards against out-of-order async loads when the user changes selection quickly.
+  const raceSelectionGuard = createSelectionRequestGuard();
   let packs = getPacksFromSettings("races");
   let allRaceItems = extractItemsFromPacksSync(packs, [
     "name->label",
@@ -81,17 +85,26 @@
   };
 
   async function selectRaceHandler(option) {
-    const selectedRace = await fromUuid(option);
-    $race = selectedRace;
+    const isCurrent = raceSelectionGuard.begin();
+    // Dropdown updates immediately; keep local value in sync for reactive write guards.
+    value = option;
     active = option;
-    if(!value) {
-      value = option;
-    }
-    
-    const advancements = getAdvancements($race);
-    await importAdvancements(advancements);
-    richHTML = await illuminatedDescription(html, $race);
 
+    const selectedRace = await fromUuid(option);
+    if (!isCurrent()) return;
+
+    $race = selectedRace;
+    
+    const advancements = getAdvancements(selectedRace);
+    await importAdvancements(advancements);
+    if (!isCurrent()) return;
+
+    // Use the selected document directly — reactive `html` can still reflect the prior race.
+    const descriptionHtml = selectedRace.system?.description?.value || "";
+    const nextRichHTML = await illuminatedDescription(descriptionHtml, selectedRace);
+    if (!isCurrent()) return;
+
+    richHTML = nextRichHTML;
     Hooks.call('gas.richhtmlReady', richHTML);
   };
 
@@ -108,11 +121,22 @@
 
   // Function to update richHTML based on current race
   async function updateRichHTML() {
-    if ($race) {
-      const advancements = getAdvancements($race);
-      await importAdvancements(advancements);
-      richHTML = await illuminatedDescription($race.system?.description?.value || "", $race);
-    }
+    if (!$race) return;
+    const currentRace = $race;
+    const raceUuid = currentRace.uuid;
+    // `value` is the pending dropdown selection; skip if user already picked another race.
+    if (!canCommitSelectionWrite(raceUuid, value)) return;
+    const advancements = getAdvancements(currentRace);
+    await importAdvancements(advancements);
+    if ($race?.uuid !== raceUuid) return;
+    if (!canCommitSelectionWrite(raceUuid, value)) return;
+    const nextRichHTML = await illuminatedDescription(
+      currentRace.system?.description?.value || "",
+      currentRace,
+    );
+    if ($race?.uuid !== raceUuid) return;
+    if (!canCommitSelectionWrite(raceUuid, value)) return;
+    richHTML = nextRichHTML;
   }
 
   $: actorObject = $actor.toObject();

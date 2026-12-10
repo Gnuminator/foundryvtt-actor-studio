@@ -2,6 +2,10 @@ import { get } from 'svelte/store';
 import { activeTab, tabs } from '~/src/stores/index';
 import { MODULE_ID } from '~/src/helpers/constants';
 import { delay, prepareItemForDrop, dropItemOnCharacter, safeGetSetting, isAdvancementAutomationEnabled, getAdvancementAutomationConfig } from '~/src/helpers/Utility';
+import {
+  advancementStepRequiresPlayerChoice,
+  shouldRunAdvancementAutoAdvance
+} from '~/src/helpers/advancementChoiceDetection';
 import { compatibleStartingEquipment } from '~/src/stores/startingEquipment';
 import { goldRoll } from '~/src/stores/storeDefinitions';
 import { preAdvancementSelections, actorInGame, isLevelUp } from '~/src/stores/index';
@@ -68,8 +72,8 @@ export class AdvancementManager {
       this.clickedLastTime = false; // Reset flag when tab becomes empty
       resolve();
     } else {
-      // Automated advancement clicking in debug mode or test automation mode
-      if (!this.clickedLastTime && isAdvancementAutomationEnabled()) {
+      // Automated clicking: full debug/Quench automation, or selective non-choice skip
+      if (!this.clickedLastTime && shouldRunAdvancementAutoAdvance(isAdvancementAutomationEnabled())) {
         this.autoAdvanceSteps();
       }
       if (!this.stopAutoAdvance) {
@@ -79,11 +83,13 @@ export class AdvancementManager {
   };
 
   /**
-  * Automatically advance through advancement dialog steps when automation is enabled
-   * Finds and clicks "next" buttons, then "complete" buttons to speed up debug iteration
-   */
+  * Automatically advance through advancement dialog steps when automation is enabled.
+  * Full automation (debug / Quench) clicks every enabled Next/Complete.
+  * Selective mode (autoSkipNonChoiceAdvancements) only advances steps with no player choice.
+  */
   autoAdvanceSteps() {
-    if (!isAdvancementAutomationEnabled()) {
+    const fullAutomation = isAdvancementAutomationEnabled();
+    if (!shouldRunAdvancementAutoAdvance(fullAutomation)) {
       return;
     }
     
@@ -123,6 +129,12 @@ export class AdvancementManager {
           advancementType,
           title
         };
+
+        // Selective GM skip: leave steps that still need a player choice alone
+        if (!fullAutomation && advancementStepRequiresPlayerChoice($dialog, context)) {
+          window.GAS.log.d('[AUTO-ADVANCE] Player choice required; not auto-skipping', context);
+          return;
+        }
 
         let overrideAction = null;
         if (typeof automationConfig?.resolveAction === 'function') {
@@ -316,6 +328,17 @@ export class AdvancementManager {
 
     //- if advancements are enabled handle advancement capture
     if (!safeGetSetting(MODULE_ID, 'disableAdvancementCapture', false)) {
+      // Items with no advancements (or grants that never open a manager) never populate
+      // the panel. Without this early exit, isTabContentEmpty waits forever for
+      // _advancementPanelHadContent (#289 / #201).
+      const panel = this._getPanel();
+      const capturedHtml = typeof panel?.html === 'function' ? (panel.html()?.trim() ?? '') : '';
+      if (!capturedHtml) {
+        window.GAS.log.d('[ADVANCEMENT MANAGER] no advancement UI after capture window; continuing');
+        this.monitoringPromise = null;
+        return;
+      }
+
       window.GAS.log.d('[ADVANCEMENT MANAGER] waiting for advancements tab to be empty');
       await this.waitForEmptyTab('advancements');
       window.GAS.log.d('[ADVANCEMENT MANAGER] advancements tab is empty');
