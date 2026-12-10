@@ -11,7 +11,7 @@ Our commits on top of upstream 2.10.5 (one fix each, so a rebase conflict is eas
 3. Usage tracking off by default (upstream 2.12.1 also defaults it to off; our welcome text stays) (`src/settings/index.ts`, `src/app/WelcomeAppShell.svelte`)
 4. Subclass recorded on the class's Subclass advancement (`src/hooks/recordSubclassAdvancement.js`, `src/index.js`)
 5. New and levelled-up heroes start with full spell slots (`src/helpers/fillSpellSlots.js`, `src/helpers/WorkflowStateMachine.js` at creation, `src/helpers/LevelUpStateMachine.js` at level-up, one or many levels and multiclass; added in 2.10.5-aitool.2)
-6. (dropped in 2.12.1-aitool.1: upstream 2.12 filters by the registry itself, `src/helpers/spellListJournalFilter.js`) The Spells tab filtered by the dnd5e registry's class spell lists (`src/stores/spellSelection.js`,
+6. (narrowed in 2.12.1-aitool.1: upstream 2.12 filters by the registry too, `src/helpers/spellListJournalFilter.js`, but lets spells no list names pass, so Chaos Bolt reached the Wizard; our strict gate for classes the registry covers stays on top) The Spells tab filtered by the dnd5e registry's class spell lists (`src/stores/spellSelection.js`,
    test `src/tests/test-registry-spell-lists.test.js`; added in 2.10.5-aitool.3)
 7. Pack labels keep ", Lineage" names when stripping the ", Book" suffix would make two items equal (`src/helpers/Utility.js`,
    test `src/tests/test-pack-label-cleaning.test.js`), and the select option label does not strip such labels again
@@ -88,4 +88,4 @@ No workflow runs on the fork: `.github/workflows/main.yml` is upstream's and not
 
 ## 2.12.1-aitool.1 (2026-12-10)
 
-Upstream 2.12.1 was merged into `aitool/fixes` (a merge, not a rebase: about 70 fork commits). Counter restarted at .1. Conflicts: module.json and package.json (fork version and URLs kept), `captureAdvancement.js` (our wider average-checkbox selector list kept), `Class.svelte` (upstream selection guard plus our unchanged-class check), settings (upstream onChange guard), `spellSelection.js` (upstream class-list filter taken, ours removed with its test). `getEffectCantripBonus` reads `getScaleValueAtLevel(...).value` now.
+Upstream 2.12.1 was merged into `aitool/fixes` (a merge, not a rebase: about 70 fork commits). Counter restarted at .1. Conflicts: module.json and package.json (fork version and URLs kept), `captureAdvancement.js` (our wider average-checkbox selector list kept), `Class.svelte` (upstream selection guard plus our unchanged-class check), settings (upstream onChange guard), `spellSelection.js` (upstream filter taken, our strict class-list gate kept on top with its test). `getEffectCantripBonus` reads `getScaleValueAtLevel(...).value` now.

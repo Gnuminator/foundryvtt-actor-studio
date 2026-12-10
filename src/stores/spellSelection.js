@@ -106,6 +106,40 @@ function spellHasClassAssignment(doc) {
   return spellHasClassAssignmentFromLists(doc);
 }
 
+/**
+ * The dnd5e spell list registry (dnd5e 4+), or null. Its class lists are the authority on which
+ * spells a class may pick; the spell documents' own class labels are often empty in 2024 packs.
+ */
+function spellListRegistry() {
+  const reg = globalThis.dnd5e?.registry?.spellLists;
+  return reg?.forType && reg?.forSpell ? reg : null;
+}
+
+/**
+ * The registry's class spell list for each class name, or null for a name it has no list for
+ * (a custom class or custom list name: those use upstream's filter).
+ * @param {string[]} classNames
+ * @returns {Map<string, {uuids: Set<string>, identifiers: Set<string>} | null>}
+ */
+export function registryClassLists(classNames) {
+  const reg = spellListRegistry();
+  const lists = new Map();
+  for (const name of classNames) {
+    const list = reg ? reg.forType('class', String(name).toLowerCase()) : null;
+    lists.set(name, list ? { uuids: list.uuids, identifiers: list.identifiers } : null);
+  }
+  return lists;
+}
+
+/**
+ * True when the spell is on the class list: by UUID, or by identifier (the same spell in another pack).
+ * @param {{uuids: Set<string>, identifiers: Set<string>}} list
+ * @param {{uuid?: string, system?: {identifier?: string}}} doc
+ */
+export function onClassList(list, doc) {
+  return list.uuids.has(doc.uuid) || (!!doc.system?.identifier && list.identifiers.has(doc.system.identifier));
+}
+
 function isCustomSpellListFilteringEnabled() {
   try {
     return game?.settings?.get(MODULE_ID, 'enableCustomSpellListFiltering') !== false;
@@ -1172,15 +1206,22 @@ export async function loadAvailableSpells(characterClassName = null) {
 
           // Filter by class and convert to our format
           const includeUnassigned = isCustomSpellListFilteringEnabled();
+          const classLists = registryClassLists(classNamesToCheck);
+          const allCovered = classNamesToCheck.every(n => classLists.get(n));
           for (const doc of allDocs) {
             if (doc.type === "spell") {
               // dnd5e 6.x: class membership lives in the spell-list registry.
               // Falling back to empty labels.classes + "include unassigned" was
               // incorrectly treating every official spell as homebrew.
-              const availableToClass = isSpellAvailableToClassIdentifiers(doc, classNamesToCheck, {
+              // aitool: a class the registry has a list for takes only that list (upstream 2.12 lets
+              // spells that no list names pass as unassigned homebrew: Chaos Bolt reached the Wizard).
+              const upstreamAvailable = isSpellAvailableToClassIdentifiers(doc, classNamesToCheck, {
                 membership: spellListMembership,
                 includeUnassigned
               });
+              const availableToClass = allCovered
+                ? classNamesToCheck.some(n => onClassList(classLists.get(n), doc))
+                : upstreamAvailable;
 
               if (availableToClass) {
                 // window.GAS.log.d(`[SPELLS DEBUG] [${doc.name}] Spell is available to class: ${characterClassName}`);
