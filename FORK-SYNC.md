@@ -89,3 +89,7 @@ No workflow runs on the fork: `.github/workflows/main.yml` is upstream's and not
 ## 2.12.1-aitool.1 (2026-12-10)
 
 Upstream 2.12.1 was merged into `aitool/fixes` (a merge, not a rebase: about 70 fork commits). Counter restarted at .1. Conflicts: module.json and package.json (fork version and URLs kept), `captureAdvancement.js` (our wider average-checkbox selector list kept), `Class.svelte` (upstream selection guard plus our unchanged-class check), settings (upstream onChange guard), `spellSelection.js` (upstream filter taken, our strict class-list gate kept on top with its test). `getEffectCantripBonus` reads `getScaleValueAtLevel(...).value` now.
+
+## 2.12.1-aitool.2 (2026-12-27)
+
+Spells added by the Spells tab keep their effect ids, so Bless, Guidance and the like can be applied from the chat card (`src/helpers/spellItemData.js`, test `src/tests/spell-item-data.test.js`). Spells added by earlier versions stay broken until removed and added again.
