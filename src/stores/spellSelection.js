@@ -4,6 +4,7 @@ import { getPacksFromSettings, extractItemsFromPacksAsync, advancementEntriesToA
 import { readOnlyTabs, characterClass, characterSubClass, isLevelUp, newLevelValueForExistingClass, levelUpClassObject, classUuidForLevelUp } from '~/src/stores/index';
 import { determineSpellListClass, parseSpellcastingFromDescription } from '~/src/helpers/LevelUpStateMachine';
 import { collectTcrSpellClassUuids } from '~/src/helpers/tcrSpellClassUuids';
+import { prepareSpellItemData } from '~/src/helpers/spellItemData';
 import {
   collectModuleSpellListPageUuids,
   isSpellAllowedByListMembership,
@@ -1647,28 +1648,7 @@ export async function finalizeSpellSelection(actor) {
         ? itemData.toObject()
         : foundry.utils.deepClone(itemData);
 
-      // Strip document / ownership metadata that can carry stale references.
-      delete spellObject._id;
-      delete spellObject.uuid;
-      delete spellObject.parent;
-      delete spellObject.pack;
-      delete spellObject.folder;
-      delete spellObject.sort;
-
-      if (spellObject._stats && typeof spellObject._stats === 'object') {
-        delete spellObject._stats;
-      }
-
-      if (Array.isArray(spellObject.effects)) {
-        spellObject.effects = spellObject.effects.map((effect) => {
-          const cleanedEffect = foundry.utils.deepClone(effect);
-          if (cleanedEffect?._id) delete cleanedEffect._id;
-          if (cleanedEffect?.origin) delete cleanedEffect.origin;
-          return cleanedEffect;
-        });
-      }
-
-      return spellObject;
+      return prepareSpellItemData(spellObject);
     });
 
   window.GAS.log.d('[SPELLS][finalize] Creating', spellItems.length, 'spell items:', spellItems.map(s => s.name));
