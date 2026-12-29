@@ -1,13 +1,31 @@
 import { get } from 'svelte/store';
 import { MODULE_ID } from '~/src/helpers/constants';
-import { safeGetSetting, getPacksFromSettings, isAdvancementAutomationEnabled } from '~/src/helpers/Utility';
+import { safeGetSetting, getPacksFromSettings, isAdvancementAutomationEnabled, localize } from '~/src/helpers/Utility';
 import { isSpellChoiceAdvancement } from '~/src/helpers/spellChoice';
 import { guardChoiceButtons, watchBackgroundSkills } from '~/src/helpers/ChoiceGuard';
 import { watchSpellAbility, spellcastingAbilityFrom } from '~/src/helpers/spellAbilityCarry';
 import SpellChoiceSelector from '~/src/components/molecules/dnd5e/Spells/SpellChoiceSelector.svelte';
 import { applyAppTheme, resolveFoundryTheme } from '~/src/helpers/syncAppThemeFromFoundryBody';
+import {
+  advancementMandatorySelectionsComplete,
+  isPlayerAdvancementSelectionGuardrailsEnabled,
+  markAdvancementChoiceControlsSeen
+} from '~/src/helpers/advancementChoiceDetection';
+import { shouldDelegateSpellItemChoice } from '~/src/helpers/advancementSpellDelegation';
+import {
+  getSubclassDelegatedNoticeKey,
+  shouldDelegateSubclassAdvancement
+} from '~/src/helpers/advancementSubclassDelegation';
+import { syncEmptyItemChoiceReplacementUi } from '~/src/helpers/itemChoiceReplacementUi';
+import {
+  getHitPointAdvancementMode,
+  HIT_POINT_ADVANCEMENT_MODES,
+  isHitPointAdvancementForced
+} from '~/src/helpers/hitPointAdvancementMode';
 import {  dropItemRegistry, preAdvancementSelections, race, background, characterClass, characterSubClass, newLevelValueForExistingClass } from '~/src/stores/index.js';
 import FeatSelector from '~/src/components/molecules/dnd5e/Feats/FeatSelector.svelte';
+
+const ADVANCEMENT_NEXT_BUTTON_SELECTOR = '[data-action="next"], [data-action="complete"]';
 
 const BROWSE_TARGET_SELECTOR = [
   '[data-action="browse"]',
@@ -24,7 +42,7 @@ const FORCE_TAKE_AVERAGE_CHECKBOX_ARIA_LABEL_PATTERNS = [
   /hit\s*points?/i
 ];
 
-const FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG = {
+const HIT_POINT_ADVANCEMENT_SELECTOR_CONFIG = {
   default: {
     checkboxSelectors: [
       'dnd5e-checkbox.average-checkbox',
@@ -32,17 +50,13 @@ const FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG = {
       'dnd5e-checkbox[id$="-useAverage"]',
       'dnd5e-checkbox[id*="useAverage"]',
       'dnd5e-checkbox[data-action*="average"]',
-      'dnd5e-checkbox[data-action*="Average"]',
-      'dnd5e-checkbox[aria-label*="average"]',
-      'dnd5e-checkbox[aria-label*="Average"]',
-      'dnd5e-checkbox[aria-label*="hit point"]',
-      'dnd5e-checkbox[aria-label*="Hit Point"]',
-      'dnd5e-checkbox[aria-label*="Hit point"]'
+      'dnd5e-checkbox[data-action*="Average"]'
     ],
     rollInputSelectors: [],
     rollButtonSelectors: [
       '[data-action="roll"]',
       '[data-action="roll-hit-points"]',
+      '[data-action="rollHitPoints"]',
       'button.rollButton',
       'button.roll-button.dice-button'
     ],
@@ -52,6 +66,12 @@ const FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG = {
       'input[type="radio"][data-value="average"]',
       'input[type="radio"][name*="hp"][value="average"]',
       'input[type="radio"][name*="hit"][value="average"]'
+    ],
+    rollRadioSelectors: [
+      'input[type="radio"][value="roll"]',
+      'input[type="radio"][data-value="roll"]',
+      'input[type="radio"][name*="hp"][value="roll"]',
+      'input[type="radio"][name*="hit"][value="roll"]'
     ],
     selectSelectors: [
       'select[name*="hp"]',
@@ -64,8 +84,10 @@ const FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG = {
       'button[value="average"]',
       'button[data-value="average"]'
     ],
-    selectValues: ['average', 'avg']
+    selectValues: ['average', 'avg'],
+    rollSelectValues: ['roll', 'rolled']
   },
+  // Foundry v12 / dnd5e 3.3.x
   3: {
     checkboxSelectors: [
       'div.rolls input[type="checkbox"].averageCheckbox'
@@ -77,18 +99,22 @@ const FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG = {
       'button.rollButton'
     ],
     radioSelectors: [],
+    rollRadioSelectors: [],
     selectSelectors: [],
     buttonSelectors: [],
-    selectValues: []
+    selectValues: [],
+    rollSelectValues: []
   },
   4: {
     checkboxSelectors: [],
     rollInputSelectors: [],
     rollButtonSelectors: [],
     radioSelectors: [],
+    rollRadioSelectors: [],
     selectSelectors: [],
     buttonSelectors: [],
-    selectValues: []
+    selectValues: [],
+    rollSelectValues: []
   },
   5: {
     checkboxSelectors: [],
@@ -100,14 +126,38 @@ const FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG = {
       'button.roll-button dice-button'
     ],
     radioSelectors: [],
+    rollRadioSelectors: [],
     selectSelectors: [],
     buttonSelectors: [],
-    selectValues: []
+    selectValues: [],
+    rollSelectValues: []
+  },
+  // Foundry v14 / dnd5e 6.0.x — same control family as 5.x plus rollHitPoints.
+  6: {
+    checkboxSelectors: [
+      'dnd5e-checkbox[name="useAverage"]',
+      'dnd5e-checkbox[id$="-useAverage"]'
+    ],
+    rollInputSelectors: [
+      'input.roll-result'
+    ],
+    rollButtonSelectors: [
+      '[data-action="rollHitPoints"]',
+      'button.roll-button.dice-button'
+    ],
+    radioSelectors: [],
+    rollRadioSelectors: [],
+    selectSelectors: [],
+    buttonSelectors: [],
+    selectValues: [],
+    rollSelectValues: []
   }
 };
 
 const isAppElementAppended = (appId) => {
-  const panelElement = $('#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .content');
+  const panelElement = $(
+    '#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .container .content, #foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .content'
+  ).first();
   return panelElement.find(`[gas-appid="${appId}"]`).length > 0;
 };
 
@@ -242,19 +292,21 @@ const getSystemMajorVersion = () => {
   return Number.isFinite(version) ? Math.floor(version) : 0;
 };
 
-const getForceTakeAverageSelectorConfig = () => {
+const getHitPointAdvancementSelectorConfig = () => {
   const majorVersion = getSystemMajorVersion();
-  const baseConfig = FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG.default;
-  const versionConfig = FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG[majorVersion] ?? {};
+  const baseConfig = HIT_POINT_ADVANCEMENT_SELECTOR_CONFIG.default;
+  const versionConfig = HIT_POINT_ADVANCEMENT_SELECTOR_CONFIG[majorVersion] ?? {};
 
   return {
     checkboxSelectors: [...(baseConfig.checkboxSelectors ?? []), ...(versionConfig.checkboxSelectors ?? [])],
     rollInputSelectors: [...(baseConfig.rollInputSelectors ?? []), ...(versionConfig.rollInputSelectors ?? [])],
     rollButtonSelectors: [...(baseConfig.rollButtonSelectors ?? []), ...(versionConfig.rollButtonSelectors ?? [])],
     radioSelectors: [...(baseConfig.radioSelectors ?? []), ...(versionConfig.radioSelectors ?? [])],
+    rollRadioSelectors: [...(baseConfig.rollRadioSelectors ?? []), ...(versionConfig.rollRadioSelectors ?? [])],
     selectSelectors: [...(baseConfig.selectSelectors ?? []), ...(versionConfig.selectSelectors ?? [])],
     buttonSelectors: [...(baseConfig.buttonSelectors ?? []), ...(versionConfig.buttonSelectors ?? [])],
-    selectValues: [...(baseConfig.selectValues ?? []), ...(versionConfig.selectValues ?? [])]
+    selectValues: [...(baseConfig.selectValues ?? []), ...(versionConfig.selectValues ?? [])],
+    rollSelectValues: [...(baseConfig.rollSelectValues ?? []), ...(versionConfig.rollSelectValues ?? [])]
   };
 };
 
@@ -269,10 +321,11 @@ const findForceTakeAverageCheckboxesByAriaLabel = (element) => {
   });
 };
 
-const hasForceTakeAverageTargets = (element, selectorConfig) => {
+const hasHitPointAdvancementTargets = (element, selectorConfig) => {
   const selectors = [
     ...(selectorConfig.checkboxSelectors ?? []),
     ...(selectorConfig.radioSelectors ?? []),
+    ...(selectorConfig.rollRadioSelectors ?? []),
     ...(selectorConfig.selectSelectors ?? []),
     ...(selectorConfig.buttonSelectors ?? []),
     ...(selectorConfig.rollInputSelectors ?? []),
@@ -375,34 +428,90 @@ const ensureForcedAverageOverlay = (checkboxElement) => {
   host.append(overlay);
 };
 
-const applyForceTakeAverageSelection = (element, selectorConfig) => {
+const createHitPointLockControl = () => (controlElement, { disable = true } = {}) => {
+  if (disable) {
+    controlElement.prop('disabled', true);
+    controlElement.attr('disabled', 'disabled');
+  } else {
+    controlElement.prop('disabled', false);
+    if (typeof controlElement.removeAttr === 'function') {
+      controlElement.removeAttr('disabled');
+    }
+  }
+  controlElement.attr('aria-disabled', 'true');
+  controlElement.attr('data-gas-force-locked', 'true');
+
+  const rawControl = controlElement[0];
+  if (rawControl instanceof HTMLElement) {
+    rawControl.disabled = disable;
+    if (!disable && typeof rawControl.removeAttribute === 'function') {
+      rawControl.removeAttribute('disabled');
+    }
+  }
+
+  ensureForcedAverageOverlay(controlElement);
+};
+
+const setAverageCheckboxState = (checkboxElement, shouldCheck) => {
+  const nestedCheckbox = checkboxElement.find('input[type="checkbox"]').first();
+  const rawCheckbox = checkboxElement[0];
+  const isChecked = checkboxElement.is(':checked')
+    || Boolean(rawCheckbox?.checked)
+    || rawCheckbox?.checked === 'true'
+    || (nestedCheckbox.length ? nestedCheckbox.is(':checked') : false);
+
+  if (isChecked === shouldCheck) {
+    return false;
+  }
+
+  if (nestedCheckbox.length) {
+    nestedCheckbox.prop('checked', shouldCheck);
+    nestedCheckbox.trigger('input');
+    nestedCheckbox.trigger('change');
+  }
+
+  checkboxElement.prop('checked', shouldCheck);
+  if (rawCheckbox && 'checked' in rawCheckbox) {
+    rawCheckbox.checked = shouldCheck;
+  }
+
+  if (shouldCheck) {
+    checkboxElement.attr('checked', 'checked');
+    checkboxElement.attr('aria-checked', 'true');
+    if (rawCheckbox && typeof rawCheckbox.setAttribute === 'function') {
+      rawCheckbox.setAttribute('checked', 'checked');
+      rawCheckbox.setAttribute('aria-checked', 'true');
+    }
+  } else {
+    if (typeof checkboxElement.removeAttr === 'function') {
+      checkboxElement.removeAttr('checked');
+    }
+    checkboxElement.attr('aria-checked', 'false');
+    if (rawCheckbox && typeof rawCheckbox.removeAttribute === 'function') {
+      rawCheckbox.removeAttribute('checked');
+      rawCheckbox.setAttribute('aria-checked', 'false');
+    }
+  }
+
+  checkboxElement.trigger('input');
+  checkboxElement.trigger('change');
+
+  // aitool: jQuery trigger only runs jQuery handlers. dnd5e 6 listens for a real DOM change event
+  // on <dnd5e-checkbox name="useAverage"> (HitPointsFlow._handleForm), so send native ones too.
+  // One target only, the outer element dnd5e listens on; the nested checkbox is the fallback.
+  const nativeTarget = rawCheckbox ?? nestedCheckbox[0];
+  if (nativeTarget && typeof nativeTarget.dispatchEvent === 'function') {
+    nativeTarget.dispatchEvent(new Event('input', { bubbles: true }));
+    nativeTarget.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  return true;
+};
+
+const applyAverageHitPointSelection = (element, selectorConfig) => {
   let didApply = false;
   let foundTarget = false;
   let foundSelectionTarget = false;
-
-  const lockControl = (controlElement, { disable = true } = {}) => {
-    if (disable) {
-      controlElement.prop('disabled', true);
-      controlElement.attr('disabled', 'disabled');
-    } else {
-      controlElement.prop('disabled', false);
-      if (typeof controlElement.removeAttr === 'function') {
-        controlElement.removeAttr('disabled');
-      }
-    }
-    controlElement.attr('aria-disabled', 'true');
-    controlElement.attr('data-gas-force-locked', 'true');
-
-    const rawControl = controlElement[0];
-    if (rawControl instanceof HTMLElement) {
-      rawControl.disabled = disable;
-      if (!disable && typeof rawControl.removeAttribute === 'function') {
-        rawControl.removeAttribute('disabled');
-      }
-    }
-
-    ensureForcedAverageOverlay(controlElement);
-  };
+  const lockControl = createHitPointLockControl();
 
   const checkboxCollections = [
     ...(selectorConfig.checkboxSelectors ?? []).map((selector) => element.find(selector)),
@@ -417,46 +526,7 @@ const applyForceTakeAverageSelection = (element, selectorConfig) => {
 
     checkboxes.each((_, checkbox) => {
       const checkboxElement = $(checkbox);
-      const nestedCheckbox = checkboxElement.find('input[type="checkbox"]').first();
-      const rawCheckbox = checkboxElement[0];
-      const isChecked = checkboxElement.is(':checked')
-        || Boolean(rawCheckbox?.checked)
-        || rawCheckbox?.checked === 'true'
-        || (nestedCheckbox.length ? nestedCheckbox.is(':checked') : false);
-
-      if (!isChecked) {
-        if (nestedCheckbox.length) {
-          nestedCheckbox.prop('checked', true);
-          nestedCheckbox.trigger('input');
-          nestedCheckbox.trigger('change');
-        }
-
-        checkboxElement.prop('checked', true);
-        if (rawCheckbox && 'checked' in rawCheckbox) {
-          rawCheckbox.checked = true;
-        }
-        if (rawCheckbox && typeof rawCheckbox.setAttribute === 'function') {
-          rawCheckbox.setAttribute('checked', 'true');
-        }
-        checkboxElement.attr('checked', 'checked');
-        checkboxElement.attr('aria-checked', 'true');
-        if (rawCheckbox && typeof rawCheckbox.setAttribute === 'function') {
-          rawCheckbox.setAttribute('checked', 'checked');
-          rawCheckbox.setAttribute('aria-checked', 'true');
-        }
-
-        checkboxElement.trigger('input');
-        checkboxElement.trigger('change');
-
-        // jQuery trigger only runs jQuery handlers. dnd5e 6 listens for a real DOM change event
-        // on <dnd5e-checkbox name="useAverage"> (HitPointsFlow._handleForm), so send native ones too.
-        // One target only, the outer element dnd5e listens on (name="useAverage"); the nested
-        // checkbox is the fallback when there is no outer element.
-        const nativeTarget = rawCheckbox ?? nestedCheckbox[0];
-        if (nativeTarget && typeof nativeTarget.dispatchEvent === 'function') {
-          nativeTarget.dispatchEvent(new Event('input', { bubbles: true }));
-          nativeTarget.dispatchEvent(new Event('change', { bubbles: true }));
-        }
+      if (setAverageCheckboxState(checkboxElement, true)) {
         didApply = true;
       }
 
@@ -547,8 +617,151 @@ const applyForceTakeAverageSelection = (element, selectorConfig) => {
   return { didApply, foundTarget, foundSelectionTarget };
 };
 
-const forceTakeAverageHitPoints = (element, currentProcess) => {
-  if (!safeGetSetting(MODULE_ID, 'forceTakeAverageHitPoints', false)) {
+const applyRollHitPointSelection = (element, selectorConfig, { autoRoll = false } = {}) => {
+  let didApply = false;
+  let foundTarget = false;
+  let foundSelectionTarget = false;
+  const lockControl = createHitPointLockControl();
+
+  const checkboxCollections = [
+    ...(selectorConfig.checkboxSelectors ?? []).map((selector) => element.find(selector)),
+    findForceTakeAverageCheckboxesByAriaLabel(element)
+  ];
+
+  for (const checkboxes of checkboxCollections) {
+    if (checkboxes.length) {
+      foundTarget = true;
+      foundSelectionTarget = true;
+    }
+
+    checkboxes.each((_, checkbox) => {
+      const checkboxElement = $(checkbox);
+      if (setAverageCheckboxState(checkboxElement, false)) {
+        didApply = true;
+      }
+
+      // Lock average controls so the player cannot switch back.
+      lockControl(checkboxElement, { disable: false });
+
+      const nestedInputs = checkboxElement.find('input[type="checkbox"]');
+      if (nestedInputs.length) {
+        nestedInputs.each((__, nestedInput) => {
+          lockControl($(nestedInput), { disable: false });
+        });
+      }
+    });
+  }
+
+  for (const selector of selectorConfig.radioSelectors) {
+    const radios = element.find(selector);
+    if (radios.length) {
+      foundTarget = true;
+    }
+
+    radios.each((_, radio) => {
+      if (radio.checked) {
+        radio.checked = false;
+        $(radio).trigger('change');
+        didApply = true;
+      }
+      lockControl($(radio), { disable: false });
+    });
+  }
+
+  for (const selector of selectorConfig.rollRadioSelectors ?? []) {
+    const radios = element.find(selector);
+    if (radios.length) {
+      foundTarget = true;
+      foundSelectionTarget = true;
+    }
+
+    radios.each((_, radio) => {
+      if (!radio.checked) {
+        radio.checked = true;
+        $(radio).trigger('change');
+        $(radio).trigger('click');
+        didApply = true;
+      }
+    });
+  }
+
+  for (const selector of selectorConfig.selectSelectors) {
+    const selects = element.find(selector);
+    if (selects.length) {
+      foundTarget = true;
+      foundSelectionTarget = true;
+    }
+
+    selects.each((_, selectElement) => {
+      const options = Array.from(selectElement.options ?? []);
+      const rollValues = selectorConfig.rollSelectValues ?? [];
+      const targetValue = options.find((option) => rollValues.includes(option.value))?.value;
+      if (targetValue && selectElement.value !== targetValue) {
+        selectElement.value = targetValue;
+        $(selectElement).trigger('change');
+        didApply = true;
+      }
+
+      lockControl($(selectElement), { disable: false });
+    });
+  }
+
+  for (const selector of selectorConfig.buttonSelectors) {
+    const buttons = element.find(selector);
+    if (buttons.length) {
+      foundTarget = true;
+    }
+
+    buttons.each((_, button) => {
+      lockControl($(button), { disable: false });
+    });
+  }
+
+  if (autoRoll) {
+    for (const selector of selectorConfig.rollButtonSelectors) {
+      const button = element.find(selector).first();
+      if (button.length) {
+        foundTarget = true;
+        foundSelectionTarget = true;
+        button.trigger('click');
+        didApply = true;
+        break;
+      }
+    }
+  } else {
+    for (const selector of selectorConfig.rollButtonSelectors) {
+      if (element.find(selector).length) {
+        foundTarget = true;
+        foundSelectionTarget = true;
+      }
+    }
+  }
+
+  for (const selector of selectorConfig.rollInputSelectors) {
+    if (element.find(selector).length) {
+      foundTarget = true;
+    }
+  }
+
+  return { didApply, foundTarget, foundSelectionTarget };
+};
+
+const applyHitPointModeSelection = (element, selectorConfig, mode) => {
+  if (mode === HIT_POINT_ADVANCEMENT_MODES.AVERAGE) {
+    return applyAverageHitPointSelection(element, selectorConfig);
+  }
+  if (mode === HIT_POINT_ADVANCEMENT_MODES.ROLL) {
+    return applyRollHitPointSelection(element, selectorConfig, { autoRoll: false });
+  }
+  if (mode === HIT_POINT_ADVANCEMENT_MODES.ROLL_AUTO) {
+    return applyRollHitPointSelection(element, selectorConfig, { autoRoll: true });
+  }
+  return { didApply: false, foundTarget: false, foundSelectionTarget: false };
+};
+
+const applyHitPointAdvancementMode = (element, currentProcess) => {
+  const mode = getHitPointAdvancementMode();
+  if (mode === HIT_POINT_ADVANCEMENT_MODES.ALLOW) {
     return;
   }
 
@@ -556,19 +769,19 @@ const forceTakeAverageHitPoints = (element, currentProcess) => {
     return;
   }
 
-  const selectorConfig = getForceTakeAverageSelectorConfig();
+  const selectorConfig = getHitPointAdvancementSelectorConfig();
   const isHpAdvancement = isHitPointAdvancement(currentProcess, element);
-  const hasTargetControls = hasForceTakeAverageTargets(element, selectorConfig);
+  const hasTargetControls = hasHitPointAdvancementTargets(element, selectorConfig);
 
   if (!isHpAdvancement && !hasTargetControls) {
     return;
   }
 
   if (!isHpAdvancement && hasTargetControls) {
-    window.GAS.log.d('[forceTakeAverageHitPoints] proceeding via control-detection fallback');
+    window.GAS.log.d('[hitPointAdvancementMode] proceeding via control-detection fallback', { mode });
   }
 
-  const initialResult = applyForceTakeAverageSelection(element, selectorConfig);
+  const initialResult = applyHitPointModeSelection(element, selectorConfig, mode);
   const rootElement = element[0];
 
   if (!initialResult.didApply && !initialResult.foundTarget && rootElement) {
@@ -598,9 +811,10 @@ const forceTakeAverageHitPoints = (element, currentProcess) => {
 
     const attemptApply = (reason = 'retry') => {
       attempts += 1;
-      const result = applyForceTakeAverageSelection(element, selectorConfig);
+      const result = applyHitPointModeSelection(element, selectorConfig, mode);
       if (result.didApply || result.foundTarget || attempts >= maxAttempts) {
-        window.GAS.log.d('[forceTakeAverageHitPoints] processed (delayed)', {
+        window.GAS.log.d('[hitPointAdvancementMode] processed (delayed)', {
+          mode,
           didApply: result.didApply,
           foundTarget: result.foundTarget,
           attempts,
@@ -622,21 +836,331 @@ const forceTakeAverageHitPoints = (element, currentProcess) => {
     rootElement.gasForceAverageRetryTimer = setTimeout(() => attemptApply('initial-timer'), 50);
   }
 
-  window.GAS.log.d('[forceTakeAverageHitPoints] processed', {
+  const versionConfig = HIT_POINT_ADVANCEMENT_SELECTOR_CONFIG[getSystemMajorVersion()] ?? {};
+  window.GAS.log.d('[hitPointAdvancementMode] processed', {
+    mode,
     didApply: initialResult.didApply,
     foundTarget: initialResult.foundTarget,
     majorVersion: getSystemMajorVersion(),
-    hasVersionSpecificSelectors: (FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG[getSystemMajorVersion()]?.checkboxSelectors?.length ?? 0) > 0
-      || (FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG[getSystemMajorVersion()]?.rollInputSelectors?.length ?? 0) > 0
-      || (FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG[getSystemMajorVersion()]?.rollButtonSelectors?.length ?? 0) > 0
-      || (FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG[getSystemMajorVersion()]?.radioSelectors?.length ?? 0) > 0
-      || (FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG[getSystemMajorVersion()]?.selectSelectors?.length ?? 0) > 0
-      || (FORCE_TAKE_AVERAGE_HP_SELECTOR_CONFIG[getSystemMajorVersion()]?.buttonSelectors?.length ?? 0) > 0
+    hasVersionSpecificSelectors: (versionConfig.checkboxSelectors?.length ?? 0) > 0
+      || (versionConfig.rollInputSelectors?.length ?? 0) > 0
+      || (versionConfig.rollButtonSelectors?.length ?? 0) > 0
+      || (versionConfig.radioSelectors?.length ?? 0) > 0
+      || (versionConfig.selectSelectors?.length ?? 0) > 0
+      || (versionConfig.buttonSelectors?.length ?? 0) > 0
+  });
+};
+
+const getAdvancementFlowFromProcess = (currentProcess) => {
+  return currentProcess?.app?.step?.flow
+    ?? window.GAS?.advancementManager?.app?.step?.flow
+    ?? null;
+};
+
+const getAdvancementTypeFromElement = (element) => {
+  if (!element?.find) return null;
+  const typeForm = element.find('form[data-type]').first();
+  if (typeForm?.length && typeof typeForm.attr === 'function') {
+    return typeForm.attr('data-type') || null;
+  }
+  return null;
+};
+
+const setAdvancementNextButtonsGuardState = (element, incomplete) => {
+  const buttons = element.find(ADVANCEMENT_NEXT_BUTTON_SELECTOR);
+  buttons.each((_, button) => {
+    const $button = $(button);
+    if (incomplete) {
+      $button.addClass('gas-advancement-guardrail-blocked');
+      $button.attr('aria-disabled', 'true');
+      $button.prop('disabled', true);
+      $button.attr('disabled', 'disabled');
+      $button.attr(
+        'title',
+        localize('Setting.playerAdvancementSelectionGuardrails.BlockedTooltip')
+      );
+    } else {
+      $button.removeClass('gas-advancement-guardrail-blocked');
+      $button.removeAttr('aria-disabled');
+      $button.prop('disabled', false);
+      if (typeof $button.removeAttr === 'function') {
+        $button.removeAttr('disabled');
+        $button.removeAttr('title');
+      }
+    }
+  });
+};
+
+const evaluatePlayerAdvancementGuardrails = (element, currentProcess) => {
+  if (!element?.length) return true;
+  if (element[0]?.gasGuardrailEvaluating) return !element[0].gasGuardrailIncomplete;
+
+  element[0].gasGuardrailEvaluating = true;
+  try {
+    const flow = getAdvancementFlowFromProcess(currentProcess);
+    const advancementType = getAdvancementTypeFromElement(element);
+    const complete = advancementMandatorySelectionsComplete(element, {
+      advancementType,
+      flow,
+      title: element.find('h3, h4, h2').first()?.text?.()?.trim?.() || ''
+    });
+
+    element[0].gasGuardrailIncomplete = !complete;
+    setAdvancementNextButtonsGuardState(element, !complete);
+    return complete;
+  } finally {
+    element[0].gasGuardrailEvaluating = false;
+  }
+};
+
+/**
+ * When Player Guardrails are on, strike through / disable Next & Complete
+ * until mandatory advancement selections are finished (#244).
+ * Skipped during Quench/debug advancement automation.
+ */
+const clearPlayerAdvancementGuardrails = (element) => {
+  if (!element?.length) return;
+  if (element.find('.gas-advancement-guardrail-blocked').length) {
+    setAdvancementNextButtonsGuardState(element, false);
+  }
+  const root = element[0];
+  if (root?.gasGuardrailClickHandler) {
+    root.removeEventListener('click', root.gasGuardrailClickHandler, true);
+    root.gasGuardrailClickHandler = null;
+  }
+  if (root?.gasGuardrailChangeHandler) {
+    root.removeEventListener('change', root.gasGuardrailChangeHandler, true);
+    root.removeEventListener('input', root.gasGuardrailChangeHandler, true);
+    root.gasGuardrailChangeHandler = null;
+  }
+  if (root?.gasGuardrailObserver) {
+    root.gasGuardrailObserver.disconnect();
+    root.gasGuardrailObserver = null;
+  }
+};
+
+/**
+ * When enableSpellSelection is on, hide spell ItemChoice pick UI on Advancements
+ * (picks happen on the Spells tab — creation and Level Up). Keep ability select.
+ * Empty / unusable "No Replacement" is handled by syncEmptyItemChoiceReplacementUi.
+ *
+ * Covers dnd5e 3.3.1 / 5.x ApplicationV1 and 6.x ApplicationV2 form shells.
+ */
+const syncDelegatedSpellItemChoiceUi = (element, currentProcess) => {
+  if (!element?.length) return;
+
+  const flow = getAdvancementFlowFromProcess(currentProcess);
+  const forms = element.find('form[data-type="ItemChoice"], form.item-choice');
+
+  const rootEl = element[0];
+  const rootIsItemChoiceForm = rootEl?.matches?.(
+    'form[data-type="ItemChoice"], form.item-choice'
+  );
+  const formElements = [];
+  forms.each((_, formEl) => formElements.push(formEl));
+  if (rootIsItemChoiceForm && !formElements.includes(rootEl)) {
+    formElements.push(rootEl);
+  }
+
+  formElements.forEach((formEl) => {
+    const $form = $(formEl);
+    const formFlow = findAdvancementFlow(currentProcess, formEl.dataset?.id || $form.attr?.('data-id'))
+      || flow;
+
+    if (!shouldDelegateSpellItemChoice(formFlow)) {
+      $form.removeClass('gas-spell-choice-delegated');
+      $form.find('.gas-spell-choice-delegated-notice').remove();
+      return;
+    }
+
+    $form.addClass('gas-spell-choice-delegated');
+
+    if (!$form.find('.gas-spell-choice-delegated-notice').length) {
+      const notice = document.createElement('p');
+      notice.className = 'gas-spell-choice-delegated-notice hint';
+      notice.textContent = localize('AdvancementTab.SpellChoiceDelegatedNotice');
+      const options = formEl.querySelector('.options, fieldset.options, .form-group');
+      if (options?.parentNode) {
+        options.parentNode.insertBefore(notice, options.nextSibling);
+      } else {
+        formEl.prepend(notice);
+      }
+    }
+  });
+};
+
+const syncItemChoiceAdvancementChrome = (element, currentProcess) => {
+  syncDelegatedSpellItemChoiceUi(element, currentProcess);
+  syncEmptyItemChoiceReplacementUi(element);
+};
+
+const applyDelegatedSpellItemChoiceUi = (element, currentProcess) => {
+  if (!element?.length || !element[0]) return;
+
+  syncItemChoiceAdvancementChrome(element, currentProcess);
+
+  const root = element[0];
+  if (root.gasSpellDelegationObserver) {
+    root.gasSpellDelegationObserver.disconnect();
+    root.gasSpellDelegationObserver = null;
+  }
+
+  root.gasSpellDelegationObserver = new MutationObserver(() => {
+    syncItemChoiceAdvancementChrome(element, currentProcess);
+  });
+  root.gasSpellDelegationObserver.observe(root, { childList: true, subtree: true });
+};
+
+/**
+ * When Class / Level Up already selected a subclass, hide Subclass browse UI
+ * on Advancements and show a notice (#219).
+ *
+ * Covers dnd5e 5.x ApplicationV1 (`form[data-type=Subclass]`) and 6.x
+ * ApplicationV2 (`form.subclass`). No-op on 3.3.1 (no Subclass advancement).
+ */
+const syncDelegatedSubclassAdvancementUi = (element, currentProcess) => {
+  if (!element?.length) return;
+
+  const flow = getAdvancementFlowFromProcess(currentProcess);
+  const forms = element.find('form[data-type="Subclass"], form.subclass');
+
+  // Captured root may itself be the Subclass form.
+  const rootEl = element[0];
+  const rootIsSubclassForm = rootEl?.matches?.(
+    'form[data-type="Subclass"], form.subclass'
+  );
+  const formElements = [];
+  forms.each((_, formEl) => formElements.push(formEl));
+  if (rootIsSubclassForm && !formElements.includes(rootEl)) {
+    formElements.push(rootEl);
+  }
+
+  formElements.forEach((formEl) => {
+    const $form = $(formEl);
+    const formFlow = findAdvancementFlow(currentProcess, formEl.dataset?.id || $form.attr?.('data-id'))
+      || flow;
+
+    if (!shouldDelegateSubclassAdvancement(formFlow, 'Subclass', $form)) {
+      $form.removeClass('gas-subclass-delegated');
+      $form.find('.gas-subclass-delegated-notice').remove();
+      return;
+    }
+
+    $form.addClass('gas-subclass-delegated');
+
+    // Do not seed flow.subclass / call advancement.apply here: AS embeds the subclass
+    // via dropItemRegistry (creation + Level Up) on 3.3.1 through 6.x. Seeding would
+    // double-embed on 5.x when Next runs ApplicationV1 _updateObject.
+
+    if (!$form.find('.gas-subclass-delegated-notice').length) {
+      const notice = document.createElement('p');
+      notice.className = 'gas-subclass-delegated-notice hint';
+      notice.textContent = localize(getSubclassDelegatedNoticeKey());
+      const pill = formEl.querySelector('.pill-lg, .drop-target, .form-group');
+      if (pill?.parentNode) {
+        pill.parentNode.insertBefore(notice, pill.nextSibling);
+      } else {
+        formEl.prepend(notice);
+      }
+    }
+  });
+};
+
+const applyDelegatedSubclassAdvancementUi = (element, currentProcess) => {
+  if (!element?.length || !element[0]) return;
+
+  syncDelegatedSubclassAdvancementUi(element, currentProcess);
+
+  const root = element[0];
+  if (root.gasSubclassDelegationObserver) {
+    root.gasSubclassDelegationObserver.disconnect();
+    root.gasSubclassDelegationObserver = null;
+  }
+
+  root.gasSubclassDelegationObserver = new MutationObserver(() => {
+    syncDelegatedSubclassAdvancementUi(element, currentProcess);
+  });
+  root.gasSubclassDelegationObserver.observe(root, { childList: true, subtree: true });
+};
+
+const applyPlayerAdvancementSelectionGuardrails = (element, currentProcess) => {
+  if (!isPlayerAdvancementSelectionGuardrailsEnabled() || isAdvancementAutomationEnabled()) {
+    clearPlayerAdvancementGuardrails(element);
+    return;
+  }
+
+  if (!element?.length || !element[0]) {
+    return;
+  }
+
+  evaluatePlayerAdvancementGuardrails(element, currentProcess);
+
+  const root = element[0];
+
+  if (root.gasGuardrailClickHandler) {
+    root.removeEventListener('click', root.gasGuardrailClickHandler, true);
+  }
+
+  root.gasGuardrailClickHandler = (event) => {
+    const targetButton = event.target?.closest?.(ADVANCEMENT_NEXT_BUTTON_SELECTOR);
+    if (!targetButton || !element[0]?.contains?.(targetButton)) {
+      return;
+    }
+
+    const complete = evaluatePlayerAdvancementGuardrails(element, currentProcess);
+    if (complete) return;
+
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+    if (typeof event.stopPropagation === 'function') event.stopPropagation();
+    ui.notifications?.warn(
+      localize('Setting.playerAdvancementSelectionGuardrails.BlockedNotification')
+    );
+  };
+
+  root.addEventListener('click', root.gasGuardrailClickHandler, true);
+
+  if (root.gasGuardrailChangeHandler) {
+    root.removeEventListener('change', root.gasGuardrailChangeHandler, true);
+    root.removeEventListener('input', root.gasGuardrailChangeHandler, true);
+  }
+
+  root.gasGuardrailChangeHandler = () => {
+    evaluatePlayerAdvancementGuardrails(element, currentProcess);
+  };
+
+  root.addEventListener('change', root.gasGuardrailChangeHandler, true);
+  root.addEventListener('input', root.gasGuardrailChangeHandler, true);
+
+  if (root.gasGuardrailObserver) {
+    root.gasGuardrailObserver.disconnect();
+    root.gasGuardrailObserver = null;
+  }
+
+  root.gasGuardrailObserver = new MutationObserver((mutations) => {
+    const relevant = mutations.some((mutation) => {
+      if (mutation.type === 'childList') return true;
+      if (mutation.type !== 'attributes') return false;
+      const target = mutation.target;
+      if (target?.classList?.contains?.('gas-advancement-guardrail-blocked')) return false;
+      if (target?.matches?.(ADVANCEMENT_NEXT_BUTTON_SELECTOR)) return false;
+      return ['data-current', 'data-max', 'class', 'checked', 'value', 'disabled'].includes(
+        mutation.attributeName
+      );
+    });
+    if (!relevant) return;
+    evaluatePlayerAdvancementGuardrails(element, currentProcess);
+  });
+  root.gasGuardrailObserver.observe(root, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-current', 'data-max', 'class', 'checked', 'value', 'disabled']
   });
 };
 
 const interceptForcedAverageClicks = (element) => {
-  if (!safeGetSetting(MODULE_ID, 'forceTakeAverageHitPoints', false)) {
+  if (!isHitPointAdvancementForced()) {
     return;
   }
 
@@ -971,22 +1495,7 @@ export const handleFeatSelection = async (selectedFeat, currentProcess) => {
       return;
     }
 
-    // Mirror the native dnd5e flow behavior so V14 updates the visible selection correctly.
-    if (typeof flow.advancement?.apply === 'function') {
-      if (flow.advancement?.type === 'AbilityScoreImprovement') {
-        await flow.advancement.apply(flow.level, {
-          retainedItems: flow.retainedData?.retainedItems,
-          type: 'feat',
-          uuid: selectedFeat.uuid
-        });
-        window.GAS.log.d('[handleFeatSelection] Applied feat via advancement.apply() for ASI advancement');
-      } else {
-        await flow.advancement.apply(flow.level, {
-          selected: [selectedFeat.uuid]
-        });
-        window.GAS.log.d('[handleFeatSelection] Applied feat selection via advancement.apply() for ItemChoice advancement');
-      }
-
+    const renderSelectedFeat = async () => {
       if (typeof flow.render === 'function') {
         await flow.render();
         window.GAS.log.d('[handleFeatSelection] Re-rendered advancement flow to show selection');
@@ -994,6 +1503,33 @@ export const handleFeatSelection = async (selectedFeat, currentProcess) => {
         await advancementManager.render();
         window.GAS.log.d('[handleFeatSelection] Re-rendered advancement manager to show selection');
       }
+    };
+
+    // Mirror the native dnd5e flow so the ASI page shows the feat and locks ability points.
+    // dnd5e 3.x–5.x: store the Item on the flow; apply runs later in _updateObject.
+    // dnd5e 6.x: apply immediately with uuid, matching the native browse/drop handlers.
+    if (flow.advancement?.type === 'AbilityScoreImprovement') {
+      if (getSystemMajorVersion() >= 6) {
+        await flow.advancement.apply(flow.level, {
+          retainedItems: flow.retainedData?.retainedItems,
+          type: 'feat',
+          uuid: selectedFeat.uuid
+        });
+        window.GAS.log.d('[handleFeatSelection] Applied feat via advancement.apply() for dnd5e 6 ASI advancement');
+      } else {
+        flow.feat = item;
+        window.GAS.log.d('[handleFeatSelection] Stored feat on ASI flow for dnd5e 3.x–5.x');
+      }
+      await renderSelectedFeat();
+      return;
+    }
+
+    if (typeof flow.advancement?.apply === 'function') {
+      await flow.advancement.apply(flow.level, {
+        selected: [selectedFeat.uuid]
+      });
+      window.GAS.log.d('[handleFeatSelection] Applied feat selection via advancement.apply() for ItemChoice advancement');
+      await renderSelectedFeat();
       return;
     }
 
@@ -1152,10 +1688,32 @@ export const captureAdvancement = (initial = false) => {
   }
 
   if (currentProcess) {
-    const panelElement = $('#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .content');
+    const panelElement = $(
+      '#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .container .content, #foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .content'
+    ).first();
+    if (!panelElement?.length) {
+      window.GAS.log.d('[gas.captureAdvancement] Advancements panel is not mounted yet');
+      return;
+    }
+
+    const liveElement = getAdvancementElement(currentProcess);
+    const liveNode = liveElement?.[0] ?? currentProcess?.app?.element ?? null;
+    const appended = panelElement.find(`[gas-appid="${currentProcess.id}"]`);
+    const appendedNode = appended?.[0] ?? null;
+    const staleCapture = Boolean(
+      appendedNode
+      && liveNode
+      && appendedNode !== liveNode
+      && !(typeof appendedNode.contains === 'function' && appendedNode.contains(liveNode))
+    );
+    if (staleCapture) {
+      window.GAS.log.d('[gas.captureAdvancement] Replacing stale captured manager element', currentProcess.id);
+      appended.remove();
+    }
+
     if (!isAppElementAppended(currentProcess.id)) {
       window.GAS.log.d(currentProcess);
-      const element = getAdvancementElement(currentProcess);
+      const element = liveElement;
       if(element) {
         window.GAS.log.d('[gas.captureAdvancement] Got element, appending to panel');
         element.removeClass(); // Remove all classes from the root element itself
@@ -1174,7 +1732,14 @@ export const captureAdvancement = (initial = false) => {
 
         interceptForcedAverageClicks(element);
 
-        forceTakeAverageHitPoints(element, currentProcess);
+        applyHitPointAdvancementMode(element, currentProcess);
+        applyDelegatedSpellItemChoiceUi(element, currentProcess);
+        applyDelegatedSubclassAdvancementUi(element, currentProcess);
+        markAdvancementChoiceControlsSeen(element, {
+          advancementType: getAdvancementTypeFromElement(element),
+          flow: getAdvancementFlowFromProcess(currentProcess)
+        });
+        applyPlayerAdvancementSelectionGuardrails(element, currentProcess);
 
         carrySpellAbility(element, currentProcess);
 
@@ -1189,7 +1754,14 @@ export const captureAdvancement = (initial = false) => {
       scheduleAdvancementSubtitleNormalization(existingElement, currentProcess);
       watchAdvancementSubtitleLevel(existingElement, currentProcess);
       interceptForcedAverageClicks(existingElement);
-      forceTakeAverageHitPoints(existingElement, currentProcess);
+      applyHitPointAdvancementMode(existingElement, currentProcess);
+      applyDelegatedSpellItemChoiceUi(existingElement, currentProcess);
+      applyDelegatedSubclassAdvancementUi(existingElement, currentProcess);
+      markAdvancementChoiceControlsSeen(existingElement, {
+        advancementType: getAdvancementTypeFromElement(existingElement),
+        flow: getAdvancementFlowFromProcess(currentProcess)
+      });
+      applyPlayerAdvancementSelectionGuardrails(existingElement, currentProcess);
     }
   } else {
     window.GAS.log.w('[gas.captureAdvancement] No currentProcess available');

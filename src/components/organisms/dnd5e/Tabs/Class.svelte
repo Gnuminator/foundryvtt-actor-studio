@@ -4,7 +4,6 @@
   import {
     extractMapIteratorObjectProperties,
     extractItemsFromPacksSync,
-    extractItemsFromPacksAsync,
     getPacksFromSettings,
     getAdvancementValue,
     getSubclassLevel,
@@ -15,6 +14,8 @@
     getSelectionAutomationValue,
     createSelectionRequestGuard,
     canCommitSelectionWrite,
+    getFilteredSubclassesForClassIdentifier,
+    getSubclassPackIndexEntries,
   } from "~/src/helpers/Utility.js";
 
 
@@ -27,7 +28,6 @@
     readOnlyTabs,
   } from "~/src/stores/index";
   import { localize as t} from "~/src/helpers/Utility";
-  import { hideSupersededItems } from "~/src/helpers/editionFilter";
   import { TJSSelect } from "@typhonjs-fvtt/standard/component/form";
   import { MODULE_ID } from "~/src/helpers/constants";
   import DonationTracker from "~/src/plugins/donation-tracker";
@@ -118,29 +118,18 @@
   };
 
   const getFilteredSubclassIndex = async () => {
-    let filteredSubClassIndex = [];
-    
-    let mappedSubClassIndex = await extractItemsFromPacksAsync(
+    return getFilteredSubclassesForClassIdentifier(
+      $characterClass?.system?.identifier,
       subClassesPacks,
-      ["name->label", "img", "type", "folder", "uuid->value", "_id"],
-      ["system.classIdentifier", "system.identifier", "system.source.rules"],
     );
-
-    mappedSubClassIndex = mappedSubClassIndex.filter((x) => {
-      return x.system?.classIdentifier == $characterClass?.system?.identifier;
-    });
-    // aitool: after the class filter, so identifiers are only compared within one class
-    mappedSubClassIndex = hideSupersededItems(mappedSubClassIndex);
-
-    const output = mappedSubClassIndex
-      .flat()
-      .sort((a, b) =>
-        a.label.localeCompare(
-          showPackLabelInSelect ? b.compoundLabel : b.label,
-        ),
-      );
-    return output;
   };
+
+  // Warm subclass pack index once so the first class pick is not paying getIndex cost.
+  onMount(() => {
+    getSubclassPackIndexEntries(subClassesPacks).catch((error) => {
+      window.GAS?.log?.w?.('[Class] Failed to warm subclass pack index', error);
+    });
+  });
 
   const handleSelectClass = async (option) => {
     // The tab re-runs this on every mount with the class that is already chosen. That is not a
@@ -182,16 +171,22 @@
 
     await tick();
     if (!isCurrent()) return;
-    subClassesIndex = await getFilteredSubclassIndex();
+
+    // Subclass options (cached index) and description enrich in parallel — only the
+    // selected class document was fully loaded above (#282).
+    await Promise.all([
+      (async () => {
+        subClassesIndex = await getFilteredSubclassIndex();
+        if (!isCurrent()) return;
+        $subClassesForClass = subClassesIndex;
+      })(),
+      updateClassRichHTML(),
+    ]);
     if (!isCurrent()) return;
-    $subClassesForClass = subClassesIndex;
-    // window.GAS.log.d('subClassesForClass', $subClassesForClass);
 
     await tick();
     if (!isCurrent()) return;
     await importClassAdvancements();
-    if (!isCurrent()) return;
-    await updateClassRichHTML();
   };
 
   async function updateClassRichHTML() {
@@ -296,10 +291,8 @@
   $: classGetsSubclassThisLevel = subClassLevel && subClassLevel === $level;
   // isDisabled now handled by StandardTabLayout
 
-  $: if ($characterClass && html) {
-    updateClassRichHTML();
-  }
-
+  // Description enrich runs from handleSelectClass (parallel with subclass index).
+  // Do not also reactive-call updateClassRichHTML here — that double-enriched (#282 / #295).
 
   $: subClassHeader = "";
 

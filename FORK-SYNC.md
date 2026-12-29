@@ -93,3 +93,12 @@ Upstream 2.12.1 was merged into `aitool/fixes` (a merge, not a rebase: about 70 
 ## 2.12.1-aitool.2 (2026-12-27)
 
 Spells added by the Spells tab keep their effect ids, so Bless, Guidance and the like can be applied from the chat card (`src/helpers/spellItemData.js`, test `src/tests/spell-item-data.test.js`). Spells added by earlier versions stay broken until removed and added again.
+
+## 2.15.1-aitool.1 (trial merge)
+
+Upstream 2.15.1 merged. The numbered list above has changed as follows:
+
+- Dropped, upstream solves them: unfinished-character resume (2.10.5-aitool.7, upstream #130; `CharacterResume.js` removed), lineage names (fix 7, upstream #320; `selectOptionLabel.js` removed). `rawLabel` stays for the edition filter.
+- Kept and moved: subclass edition filter now in `getFilteredSubclassesForClassIdentifier` (`Utility.js`); Magic Initiate background list also applies to the Spells tab grants (`spellItemChoiceGrants.js`); the strict registry list gate also covers upstream's CompendiumBrowser supplement; spell effect ids via `prepareSpellEffects` (upstream still deletes them).
+- `dist/style.css` is no longer tracked (upstream). Delete the whole `dist/` before building.
+- `npm install` fails with EOVERRIDE (upstream's `overrides.postcss` against its own dependency). Set the dependency `postcss` to the override version for the install, then restore `package.json`.

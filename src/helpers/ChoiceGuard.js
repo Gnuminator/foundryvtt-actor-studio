@@ -85,6 +85,16 @@ const askToContinue = async (counters) => {
   }
 };
 
+/** The window's text without the spell steps that are picked on the Spells tab instead. */
+export const stepText = (root) => {
+  let text = String(root?.innerText ?? root?.textContent ?? '');
+  for (const form of root?.querySelectorAll?.('form.gas-spell-choice-delegated') ?? []) {
+    const own = String(form.innerText ?? form.textContent ?? '');
+    if (own) text = text.replace(own, '');
+  }
+  return text;
+};
+
 /**
  * Watch Next and Complete in a captured advancement window.
  * The click is stopped in the capture phase while a counter is open; "Continue anyway" replays it once.
@@ -105,7 +115,7 @@ export const guardChoiceButtons = (element, isAutomated = () => false) => {
       event.stopImmediatePropagation();
       return;
     }
-    const counters = findOpenCounters(root.innerText ?? root.textContent);
+    const counters = findOpenCounters(stepText(root));
     if (!counters.length) return;
     event.preventDefault();
     event.stopImmediatePropagation();

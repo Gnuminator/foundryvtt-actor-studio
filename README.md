@@ -31,13 +31,15 @@ These are scheduled for work imminently: [Upcoming](https://github.com/geoidesic
 
 For detailed setup and usage instructions, please refer to the full documentation:
 
-*   **[GM Guide](./docs/gm/README.md):** Installation, configuration, and permissions.
+*   **[GM Guide](./docs/gm/README.md):** Installation, configuration, permissions, custom content, and macros.
 *   **[Player Guide](./docs/player/README.md):** Character creation and leveling up.
+*   **[TCR / Cracked Realms](./docs/tcr/README.md):** Compatibility notes for The Cracked Realms stack.
+*   **[Full documentation index](./docs/README.md):** Architecture, testing, and release notes.
 
 ## Key Features (dnd5e)
 
-- Supports dnd5e versions: v3.x, v4.x and v5.x
-- Supports Foundry versions: 12, 13
+- Supports dnd5e versions: v3.x, v4.x, v5.x, v6.x
+- Supports Foundry versions: 11, 12, 13, 14
 - The DM / GM can set which compendiums are available to Actor Studio (See [GM Configuration](./docs/gm/configuration.md))
 - Set your Ability Scores using either: point buy, manual entry, standard array or dice rolls (See [Player Guide](./docs/player/ability_scores.md))
 - Preview and select your race, background, class and subclass (See [Player Guide](./docs/player/README.md))
@@ -57,8 +59,8 @@ For detailed setup and usage instructions, please refer to the full documentatio
 3.  **Create:** Click "Create Character".
 4.  **Advancements:** Follow the pop-up prompts to make choices (skills, languages, etc.).
 5.  **Equipment Selection:** Select starting equipment/gold if prompted.
-6.  **Equipment Shop** Buy equipment using your starting gold
-7.  **Spell Selection** Select spells for your level
+6.  **Equipment Shop** Buy equipment using your starting gold (see [Equipment Shop](./docs/player/equipment_shop.md)).
+7.  **Spell Selection** Select spells for your level (see [Spells](./docs/player/spells.md)).
 8.  **Level Up:** When you gain a level, use the "Level Up" button on your character sheet.
 
 *(See the [Player Guide](./docs/player/README.md) for full details)*

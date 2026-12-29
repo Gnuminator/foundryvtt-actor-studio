@@ -1,5 +1,6 @@
 import { MODULE_ID } from '~/src/helpers/constants';
 import { initLevelup } from '~/src/plugins/level-up';
+import { initIncompleteActorResume } from '~/src/plugins/incomplete-actor';
 import { registerSettings } from '~/src/settings';
 import { initEquipmentPurchase } from '~/src/plugins/equipment-purchase'; 
 import { log, getDnd5eVersion, getDndRulesVersion, hasSourcesAssigned, autoAssignSources, safeGetSetting } from '~/src/helpers/Utility' 
@@ -10,6 +11,7 @@ import WelcomeApplication from '~/src/app/WelcomeApplication.js';
 import CompendiumSourcesButton from '~/src/settings/CompendiumSourcesButton.js';
 import { getWorkflowFSM } from '~/src/helpers/WorkflowStateMachine.js';
 import { initItemContextOptions } from '~/src/hooks/itemContextOptions.js';
+import { registerCustomBackgroundSocket } from '~/src/helpers/customBackground.js';
 import packageJson from '../../package.json';
 import manifestJson from '../../module.json';
 
@@ -60,6 +62,7 @@ export const init = (app, html, data) => {
   window.GAS.log.i('Initialising game module version:', game.modules.get(MODULE_ID).version);
 
   initLevelup();
+  initIncompleteActorResume();
   registerSettings(app);
   initEquipmentPurchase(); // Initialize the new feature
   initItemContextOptions(); // Initialize custom item import dialog
@@ -118,6 +121,8 @@ export const ready = async (app, html, data) => {
   if (safeGetSetting(MODULE_ID, 'forceDnd5eLevelUpAutomation', false)) {
     game.settings.set("dnd5e", "disableAdvancements", false);
   }
+
+  registerCustomBackgroundSocket();
 
   Hooks.call("gas.readyIsComplete");
 

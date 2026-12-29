@@ -29,19 +29,20 @@ import {
   extractMapIteratorObjectProperties,
   getPacksFromSettings,
   illuminatedDescription,
-  extractItemsFromPacksAsync,
   safeGetSetting,
   isSelectionAutomationEnabled,
   getSelectionAutomationValue,
   getAdvancementEntryCount,
   createSelectionRequestGuard,
+  getFilteredSubclassesForClassIdentifier,
+  getSubclassPackIndexEntries,
 } from "~/src/helpers/Utility.js";
 
-import { hideSupersededItems } from "~/src/helpers/editionFilter";
 import StandardTabLayout from "~/src/components/organisms/StandardTabLayout.svelte";
 import IconSelect from "./../../../molecules/select/IconSelect.svelte";
 import ClassLevelRow from "~/src/plugins/level-up/ClassLevelRow.svelte";
 import LeftColDetails from "~/src/plugins/level-up/LevelUpExistingClassLeftCol.svelte";
+import RichDescription from "~/src/components/atoms/dnd5e/RichDescription.svelte";
 
 /** LOCAL VARIABLES */
 let 
@@ -107,30 +108,18 @@ const decorators = {
 /** FILTERS*/
 const filters = {
   getFilteredSubclassIndex: async () => {
-    window.GAS.log.d('[DEBUG] getFilteredSubclassIndex called');
-    let mappedSubClassIndex = await extractItemsFromPacksAsync(
+    return getFilteredSubclassesForClassIdentifier(
+      $levelUpClassObject?.system?.identifier,
       subClassesPacks,
-      ["name->label", "img", "type", "folder", "uuid->value", "_id"],
-      ["system.classIdentifier", "system.identifier", "system.source.rules"],
     );
-    window.GAS.log.d('[DEBUG] mappedSubClassIndex before filtering:', mappedSubClassIndex);
-    window.GAS.log.d('[DEBUG] levelUpClassObject:', $levelUpClassObject);
-    window.GAS.log.d('[DEBUG] levelUpClassObject?.system?.identifier:', $levelUpClassObject?.system?.identifier);
-
-    mappedSubClassIndex = mappedSubClassIndex.filter((x) => {
-      const matches = x.system?.classIdentifier == $levelUpClassObject?.system?.identifier;
-      window.GAS.log.d('[DEBUG] Checking subclass:', x.label, 'classIdentifier:', x.system?.classIdentifier, 'matches:', matches);
-      return matches;
-    });
-
-    // aitool: after the class filter, so identifiers are only compared within one class
-    const output = hideSupersededItems(mappedSubClassIndex)
-      .flat()
-      .sort((a, b) => a.label.localeCompare(b.label));
-    window.GAS.log.d('[DEBUG] Final filtered subclasses:', output);
-    return output;
   }
 }
+
+onMount(() => {
+  getSubclassPackIndexEntries(subClassesPacks).catch((error) => {
+    window.GAS?.log?.w?.('[LevelUp] Failed to warm subclass pack index', error);
+  });
+});
 
 /** GETTERS */
 const getters = {
@@ -565,16 +554,14 @@ StandardTabLayout(title="{t('LevelUp.Title')}" showTitle="{false}" tabName="leve
               | No subclasses available. Ask your GM to check compendium sources for subclasses are assigned in the settings.
 
       +if("singlePanel")
-        .description-fill.mt-sm
-          | {@html combinedHtml}
+        RichDescription(html="{combinedHtml}")
       +if("canRenderTwoPanels && richSubClassHTML")
-        .description-fill.mt-sm
-          | {@html wrappedSubClassHTML}
+        RichDescription(html="{wrappedSubClassHTML}")
 
   div(slot="right")
     +if("$classUuidForLevelUp")
       h1 {$levelUpClassObject?.name || ''}
-    | {@html $levelUpRichHTML}
+    RichDescription(html="{$levelUpRichHTML}")
 </template>
 <style lang="sass" scoped>
   @use "../../../../../styles/Mixins.sass" as mixins

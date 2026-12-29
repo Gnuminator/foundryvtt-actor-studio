@@ -3,10 +3,11 @@
 <script>
   import { getContext } from 'svelte';
   import { TJSApplicationShell } from '@typhonjs-fvtt/runtime/svelte/component/application';
-  import { showReloadRequiredConfirm } from './confirmationHelpers';
+  import { withSettingsReloadBatch } from './confirmationHelpers';
   import { Timing } from '@typhonjs-fvtt/runtime/util';
   import { MODULE_ID, DEFAULT_SOURCES } from '~/src/helpers/constants';
-  import { safeGetSetting, packIndexHasDocumentType, getDndRulesVersion, sanitizeCompendiumSourcesSettings } from '~/src/helpers/Utility';
+  import { safeGetSetting, packIndexHasDocumentType, getDndRulesVersion, sanitizeCompendiumSourcesSettings, invalidateSubclassPackIndexCache } from '~/src/helpers/Utility';
+  import { invalidateSpellLoadCache } from '~/src/stores/spellSelection';
 
   export let elementRoot;
 
@@ -147,15 +148,12 @@
   async function handleSave() {
     const { cleaned } = sanitizeCompendiumSourcesSettings(selectedSources);
     selectedSources = cleaned;
-    await game.settings.set(MODULE_ID, 'compendiumSources', cleaned);
-    
-    const result = await showReloadRequiredConfirm({ world: true });
-
-    if (result) {
-      window.location.reload();
-    } else {
-      application.close();
-    }
+    await withSettingsReloadBatch(async () => {
+      await game.settings.set(MODULE_ID, 'compendiumSources', cleaned);
+      invalidateSubclassPackIndexCache();
+      invalidateSpellLoadCache();
+    });
+    application.close();
   }
 </script>
 

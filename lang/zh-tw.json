@@ -6,6 +6,13 @@
       "EquipmentSelectionNotViable": "無法選擇起始裝備，因為所選的合集未包含起始裝備資訊。"
     },
     "ActorStudio": "Actor Studio",
+    "Resume": {
+      "Title": "未完成的角色",
+      "Content": "此角色尚未完成。要從目前狀態在 Actor Studio 中繼續嗎？",
+      "Continue": "在 Actor Studio 中繼續",
+      "OpenSheet": "開啟角色卡",
+      "Button": "在 Actor Studio 中繼續"
+    },
     "CreateActor": "建立角色",
     "Cancel": "取消",
     "Dialog": {
@@ -27,6 +34,11 @@
     "Disabled": "已停用",
     "AbilityScores": "屬性值",
     "Advancements": "特性",
+    "AdvancementTab": {
+      "SpellChoiceDelegatedNotice": "此特性的法術選擇請至「法術」分頁進行。",
+      "SubclassDelegatedNoticeClass": "子職選擇請在「職業」分頁進行。",
+      "SubclassDelegatedNoticeLevelUp": "子職選擇請在「升級」分頁進行。"
+    },
     "Level": "等級",
     "LevelUp": {
       "Button": "升級",
@@ -102,7 +114,32 @@
       },
       "Background": {
         "Title": "背景",
-        "Placeholder": "背景"
+        "Placeholder": "背景",
+        "Custom": {
+          "Open": "建立自訂背景",
+          "FormTitle": "自訂背景",
+          "Name": "名稱",
+          "Abilities": "屬性值（選擇 3 項）",
+          "Feat": "起源專長",
+          "FeatPlaceholder": "選擇起源專長",
+          "SkillA": "技能熟練",
+          "SkillB": "第二項技能熟練",
+          "SkillPlaceholder": "選擇技能",
+          "Tool": "工具熟練",
+          "ToolPlaceholder": "選擇工具",
+          "GoldHint": "此背景給予 50 GP。建立後可用金幣購買起始裝備。",
+          "Create": "建立背景",
+          "Loading": "正在載入自訂背景選項…",
+          "LoadFailed": "無法載入自訂背景選項。",
+          "NoOriginFeats": "在已設定的專長來源中找不到起源專長。",
+          "NoTools": "沒有可用的工具熟練。",
+          "Invalid": "建立前請完成所有自訂背景欄位。",
+          "Disabled": "自訂背景建立已停用。",
+          "NoGm": "必須有 GM 連線才能建立自訂背景。",
+          "CreateFailed": "無法建立自訂背景。",
+          "WorldGroup": "自訂背景",
+          "FolderName": "Actor Studio 自訂背景"
+        }
       },
       "Equipment": {
         "Title": "裝備"
@@ -192,13 +229,33 @@
         "Name": "停用升級特性標籤",
         "Hint": "防止升級特性在升級特性標籤中被捕捉。改為使用系統預設方式（即對話框彈出）。（注意：此選項僅供除錯使用）"
       },
+      "hitPointAdvancementMode": {
+        "Name": "生命值升級特性",
+        "Hint": "控制升級時生命值獎勵的處理方式。允許選擇讓玩家自行挑選。強制平均會選取並鎖定平均值。強制擲骰會關閉平均值讓玩家擲骰。強制擲骰（自動）會再自動點擊擲骰按鈕。",
+        "Choices": {
+          "allow": "允許選擇",
+          "average": "強制平均",
+          "roll": "強制擲骰",
+          "rollAuto": "強制擲骰（自動）"
+        }
+      },
       "forceTakeAverageHitPoints": {
         "Name": "強制選擇平均生命值",
-        "Hint": "啟用後，在升級生命值獎勵時會強制選擇「取平均值」。"
+        "Hint": "舊設定。請優先使用「生命值升級特性」。啟用且新設定為「允許選擇」時，會強制平均生命值。"
       },
       "autoSkipNonChoiceAdvancements": {
         "Name": "自動略過無選擇升級特性",
-        "Hint": "啟用後，Actor Studio 會自動略過不需玩家選擇的升級特性步驟（例如數值縮放或固定物品授予）。仍有可選項的步驟會留給玩家。預設關閉。"
+        "Hint": "啟用後，Actor Studio 會在純資訊步驟（例如數值縮放、固定體型或固定物品授予）自動點「下一步」。需要玩家決定的步驟即使選完也會等待明確的「下一步」。「完成」絕不會被自動點擊。預設關閉。"
+      },
+      "autoSkipNextButtonFlashMs": {
+        "Name": "自動略過「下一步」閃爍 (ms)",
+        "Hint": "自動略過點擊「下一步」前先高亮按鈕的時間，讓玩家看出流程在前進。僅在啟用「自動略過無選擇升級特性」時使用。"
+      },
+      "playerAdvancementSelectionGuardrails": {
+        "Name": "玩家防護欄",
+        "Hint": "啟用後，在完成所有必要升級選擇前，「下一步」與「完成」會保持鎖定（紅色、刪除線）。可選項目不需完成。預設關閉。",
+        "BlockedTooltip": "請先完成所有必要選擇再繼續。",
+        "BlockedNotification": "請先完成所有必要升級選擇再繼續。"
       },
       "DisableOtherActorCreationOptionsForPlayers": {
         "Name": "停用其他建立角色按鈕",
@@ -307,6 +364,10 @@
         "Name": "非GM僅能建立PC",
         "Hint": "如果啟用，非GM僅能建立玩家角色，而不能建立其他角色類型"
       },
+      "AllowCustomBackgroundCreation": {
+        "Name": "允許建立自訂背景",
+        "Hint": "啟用後，2024 規則的角色建立可在背景分頁建立自訂背景。該背景會儲存為世界物品。"
+      },
       "WindowX": {
         "Name": "Actor Studio 視窗寬度",
         "Hint": "在此設定視窗的初始寬度"
@@ -370,8 +431,11 @@
       },
       "ShowLevelPreviewDropdown": {
         "Name": "Show Level Preview Dropdown (Race, Background, Class)",
-        "Hint": "If enabled, shows e.g. a level preview dropdown in the Class tab that allows users to preview advancements at different levels. If disabled, the dropdown will be hidden to avoid confusion about creating higher level characters.",
+        "Hint": "If enabled, shows e.g. a level preview dropdown in the Class tab that allows users to preview advancements at different levels. If disabled, the dropdown will be hidden to avoid confusion about creating higher level characters."
       },
+      "CollapseDefaultDescriptionSections": {
+        "Name": "摺疊 [+] 說明區段",
+        "Hint": "啟用後，Actor Studio 中標示 [+] 的說明標題會以摺疊狀態顯示。標示 [-] 的標題維持展開。"
       },
       "CharacterCreationTabOrder": {
         "Name": "角色建立分頁順序",
@@ -630,23 +694,15 @@
       "MaxLvl": "最大法術等級",
       "Spells": "法術",
       "Cantrips": "戲法",
-      "Level": "等級"
-    },
-    "FeatSpells": {
-      "Title": "專長法術選擇",
-      "Description": "您的某些專長授予存取額外法術的權限。請為每個專長選擇所需的法術。",
-      "Loading": "載入專長需求中...",
-      "Error": "載入專長法術需求時發生錯誤：{error}",
-      "NoRequirements": "不需要專長法術選擇。",
-      "ChooseCount": "選擇{count}個",
-      "ManualReview": "此專長需要手動審查。請在完成升級過程後手動新增法術。",
-      "LoadingSpells": "載入可用法術中...",
-      "Complete": "完成",
-      "Skip": "跳過",
-      "Retry": "重試",
-      "SelectedSpells": "已選擇的法術",
-      "AvailableSpells": "可用法術",
-      "NoSpellsSelected": "未選擇法術"
+      "Level": "等級",
+      "School": "學派",
+      "Activation": "施法時間",
+      "Components": "構材",
+      "FeatureSpellGrants": "Feature spell grants",
+      "FeatureSpellGrantsHint": "Select spells granted by feats and features (for example Magic Initiate). These are separate from your class spell picks.",
+      "FeatureSpellGrantsRequired": "Finish feature spell selections before skipping or finalizing.",
+      "GrantSelectionComplete": "Selection complete for this grant.",
+      "Remove": "Remove"
     },
     "FeatSelector": {
       "Title": "選擇專長",
@@ -674,6 +730,10 @@
       "nec": "死靈系",
       "trs": "變化系"
     },
-    "Cantrip": "戲法"
+    "Cantrip": "戲法",
+    "Layout": {
+      "ResizeColumns": "拖曳以調整欄寬",
+      "ResetColumns": "重設欄寬"
+    }
   }
 }

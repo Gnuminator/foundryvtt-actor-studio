@@ -15,10 +15,9 @@ import { captureAdvancement } from '~/src/hooks/captureAdvancement.js';
 import { renderAdvancementManager } from '~/src/hooks/advancementManager.js';
 import { renderCompendium } from '~/src/hooks/renderCompendium.js';
 import { recordSubclassOnClassAdvancement } from '~/src/hooks/recordSubclassAdvancement.js';
-import { renderASButtonInCreateActorApplication, renderActorStudioSidebarButton, cleanupAllEventHandlers, cleanupEventHandlers } from '~/src/hooks/actorStudioStartButtons.js';
-import { offerResumeOnReady, addResumeBanner, noteStudioClosed } from '~/src/helpers/CharacterResume.js';
 import { addSubclassBanner, clearPendingSubclassIfDone, continueSubclassRecoveryOnReady } from '~/src/helpers/PendingSubclass.js';
-import { openActorStudio } from '~/src/hooks/actorStudioStartButtons.js';
+import { renderASButtonInCreateActorApplication, renderActorStudioSidebarButton, cleanupAllEventHandlers, cleanupEventHandlers } from '~/src/hooks/actorStudioStartButtons.js';
+import { openActorStudio, openExistingActorStudio, normalizeOpenActorStudioArgs } from '~/src/hooks/actorStudioStartButtons.js';
 
 
 
@@ -102,9 +101,15 @@ Hooks.on("quenchReady", async (quench) => {
 
 Hooks.once("ready", (app, html, data) => {
   ready(app, html, data);
-  //- offer to resume this player's unfinished character after a short delay (sidebar and sheets are drawn by then)
-  setTimeout(() => offerResumeOnReady(), 2500);
+  //- aitool: bring back the pending-subclass recovery after a reload
   setTimeout(() => continueSubclassRecoveryOnReady(), 2800);
+
+  // Register DT rank settings as soon as Foundry is ready (do not wait solely on membershipReady).
+  // membershipReady remains a second pass in case ranks appear later.
+  if (game.modules.get('donation-tracker')?.active) {
+    window.GAS.log.i('Checking for Donation Tracker module: Found');
+    DonationTrackerGameSettings.init();
+  }
   
   // Only send the first usage tracking event (module_loaded or session_start)
   if (window.GASUsageTracker && !window.GASUsageTracker._hasTrackedFirstEvent) {
@@ -142,11 +147,9 @@ Hooks.on('gas.captureAdvancement', (initial = false) => {
   }
 });
 
-//- donation-tracker integration
-Hooks.once("membershipReady", (app, html, data) => {
-  const dtExists = game.modules.get('donation-tracker')?.active
-  window.GAS.log.i('Checking for Donation Tracker module: ', dtExists ? 'Found' : 'Not Found');
-  if (dtExists) {
+//- donation-tracker integration (second pass once membership ranks are live)
+Hooks.on("membershipReady", () => {
+  if (game.modules.get('donation-tracker')?.active) {
     DonationTrackerGameSettings.init();
   }
 });
@@ -157,8 +160,19 @@ Hooks.on('createItem', (item, options, userId) => {
   recordSubclassOnClassAdvancement(item, options, userId);
 });
 
+//- aitool: bar on the sheet while a level-up's subclass is still missing
+Hooks.on('renderActorSheetV2', (app, html) => addSubclassBanner(app, html));
+Hooks.on('createItem', (item) => {
+  if (item?.type === 'subclass' && item.parent?.documentName === 'Actor' && item.parent.isOwner) clearPendingSubclassIfDone(item.parent);
+});
+
 Hooks.on('renderAdvancementManager', async (app, html, data) => {
-  renderAdvancementManager(app, html, data);
+  await renderAdvancementManager(app, html, data);
+});
+
+Hooks.on('dnd5e.advancementManagerComplete', async (app) => {
+  const { clearAdvancementProgress } = await import('~/src/helpers/advancementProgress.js');
+  await clearAdvancementProgress(app?.actor);
 });
 
 Hooks.on('renderCompendium', (pack, html, data ) => {
@@ -222,12 +236,6 @@ Hooks.on('closeApplication', (app) => {
  * Handle rendering the Actor Studio button in the Sidebar Actor Directory
  */
 //- Add Actor Studio button to the Actor Directory in game.version >= 13
-Hooks.on('renderActorSheetV2', (app, html) => addResumeBanner(app, html));
-Hooks.on('renderActorSheetV2', (app, html) => addSubclassBanner(app, html));
-Hooks.on('createItem', (item) => {
-  if (item?.type === 'subclass' && item.parent?.documentName === 'Actor' && item.parent.isOwner) clearPendingSubclassIfDone(item.parent);
-});
-Hooks.on('gas.close', () => noteStudioClosed());
 Hooks.on('activateActorDirectory', async (app) => {
   renderActorStudioSidebarButton(app);
 })
@@ -236,11 +244,21 @@ Hooks.on('renderActorDirectory', async (app, html) => {
   renderActorStudioSidebarButton(app, html);
 })
 
-Hooks.on('gas.openActorStudio', (actorName, folderName, actorType) => {
-  openActorStudio(actorName, folderName, actorType);
-  
+// Macro-friendly entry point: Hooks.call('gas.openActorStudio', ...) or window.GAS.openActorStudio(...)
+window.GAS = window.GAS || {};
+window.GAS.openActorStudio = openActorStudio;
+window.GAS.openExistingActorStudio = openExistingActorStudio;
+
+Hooks.on('gas.openActorStudio', (actorNameOrOptions, folderName, actorType) => {
+  openActorStudio(actorNameOrOptions, folderName, actorType);
+
   // Track actor studio opened
   if (window.GASUsageTracker) {
-    window.GASUsageTracker.trackActorStudioOpened(actorName, folderName, actorType);
+    const normalized = normalizeOpenActorStudioArgs(actorNameOrOptions, folderName, actorType);
+    window.GASUsageTracker.trackActorStudioOpened(
+      normalized.actorName,
+      normalized.folderRef,
+      normalized.actorType
+    );
   }
 });

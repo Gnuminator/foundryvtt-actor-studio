@@ -147,7 +147,8 @@ vi.mock('~/src/helpers/Utility', () => ({ /* all utility functions as vi.fn() */
 - `disableAdvancementCapture` - bypasses D&D 5e advancement workflow
 
 **Hook Events**: Custom hooks for workflow coordination:
-- `gas.openActorStudio`, `gas.close`, `gas.captureAdvancement`
+- `gas.openActorStudio`, `gas.close`, `gas.captureAdvancement`, `gas.actorCreated`
+- `gas.actorCreated` fires once when level-1 creation + advancements complete (not level-up / not Foundry `createActor`); payload: `{ actor, actorName, ownerName, actorId }`
 - Standard FoundryVTT hooks: `renderAdvancementManager`, `renderActorSheet`
 
 **Cross-System Compatibility**: Supports D&D 5e v3.x and v4.x with version-specific handling throughout codebase.
@@ -174,7 +175,8 @@ These rules apply to Quench tests in `src/hooks/tests/character-permutation-test
 - Quench tests are not plain Vitest unit tests. Treat them as DOM + sheet lifecycle integration flows running in Foundry.
 - For class progression tests, always set both:
   - `game.settings.set(MODULE_ID, 'milestoneLeveling', true)`
-  - `game.settings.set(MODULE_ID, 'forceTakeAverageHitPoints', true)`
+  - `game.settings.set(MODULE_ID, 'hitPointAdvancementMode', 'average')`
+  - `game.settings.set(MODULE_ID, 'forceTakeAverageHitPoints', true)` (legacy sync)
 
 ### Proven Failure Modes and Fixes (Cleric/Fighter)
 

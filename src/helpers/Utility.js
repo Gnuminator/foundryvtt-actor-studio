@@ -489,6 +489,20 @@ export const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 
 /**
+ * Strip bracketed/parenthetical source tags from a compendium item label.
+ * Keeps comma lineages (e.g. "Elf, High") — pack badges already show book source.
+ * @param {string|null|undefined} labelText
+ * @returns {string}
+ */
+export function stripSourceBookLabels(labelText) {
+  if (!labelText) return labelText ?? '';
+  return String(labelText)
+    .replace(/\s*[\[\(][\w\s]+[\]\)]/g, '') // (TCR), [GMO], etc.
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+/**
  * Extracts items from all compendium packs including subfolders.
  * Use this if you're happy with the default pack index.
  * @param {Array} packs compendium packs
@@ -511,44 +525,12 @@ export function extractItemsFromPacksSync(packs, keys) {
     entries = filterPackForDTPackItems(pack, entries);
     window.GAS?.log?.d?.('entries post', entries);
     let packItems = extractMapIteratorObjectProperties(entries, keys);
-    
-    // Strip source book identifiers from the label (e.g., "(TCR)", "[GMO]", ", Tasha's")
-    // aitool: two steps. Step 2 (the ", Word" suffix) is skipped for items whose cleaned label would
-    // then equal that of another item in the same pack with a different step 1 label, so lineages such
-    // as "Elf, Drow" / "Elf, High" / "Elf, Wood" keep their names instead of all showing as "Elf".
-    const stripTags = (labelText) => {
-      if (!labelText) return labelText;
-      return labelText
-        .replace(/\s*[\(\[]([\w\s]+)[\)\]]/g, '')  // Remove (XXX), [XXX], etc.
-        .trim()
-        .replace(/\s+/g, ' ');                       // Normalize whitespace
-    };
-    const stripSuffix = (labelText) => {
-      if (!labelText) return labelText;
-      return labelText
-        .replace(/,\s*[A-Z][a-z'.-]+(?:['\-][a-z]+)*/g, '') // Remove ", BookName" pattern
-        .trim()
-        .replace(/\s+/g, ' ');
-    };
-    const step1Labels = new Map(); // step 2 label -> Set of distinct step 1 labels
-    for (const item of packItems) {
-      const s1 = stripTags(item.label);
-      const s2 = stripSuffix(s1);
-      if (!step1Labels.has(s2)) step1Labels.set(s2, new Set());
-      step1Labels.get(s2).add(s1);
-    }
-    const cleanLabel = (labelText) => {
-      const s1 = stripTags(labelText);
-      const s2 = stripSuffix(s1);
-      return step1Labels.get(s2)?.size > 1 ? s1 : s2;
-    };
 
     packItems = packItems.map(item => ({
       ...item,
       rawLabel: item.label, // aitool: the uncleaned name; the edition filter matches on it
-      label: cleanLabel(item.label),
-      compoundLabel: `[${pack.metadata.label}] ${cleanLabel(item.label)}`,
-      labelCleaned: true, // aitool: SelectOptionLabel must not strip ', Lineage' again
+      label: stripSourceBookLabels(item.label),
+      compoundLabel: `[${pack.metadata.label}] ${stripSourceBookLabels(item.label)}`,
       packName: pack.metadata.name,
       packId: pack.metadata.id,
       packLabel: pack.metadata.label,
@@ -888,6 +870,10 @@ function scheduleSanitizeAndPersistCompendiumSources() {
 
     try {
       await game.settings.set(MODULE_ID, 'compendiumSources', cleaned);
+      invalidateSubclassPackIndexCache();
+      import('~/src/stores/spellSelection.js')
+        .then(({ invalidateSpellLoadCache }) => invalidateSpellLoadCache())
+        .catch(() => {});
       window.GAS?.log?.i?.(
         '[Utility] Removed invalid compendium packs for',
         cleanedTypes.join(', '),
@@ -985,6 +971,66 @@ export function packIndexHasDocumentType(pack, docType) {
     return false;
   }
   return false;
+}
+
+/**
+ * dnd5e 6.1+ hides opposite-edition SRD packs in the Compendium Browser unless
+ * the GM overrides packSourceConfiguration. Auto-assign should follow that rule
+ * so Sources does not tick a spell pack the Spells tab will not load (#335).
+ * Packs without a rulesVersion flag stay eligible.
+ * @param {object} pack
+ * @returns {boolean}
+ */
+export function isSpellPackEnabledForAutoAssign(pack) {
+  const collection = pack?.collection || pack?.metadata?.id;
+  const packSourceConfiguration = getDnd5ePackSourceConfiguration();
+  if (collection && Object.prototype.hasOwnProperty.call(packSourceConfiguration, collection)) {
+    return Boolean(packSourceConfiguration[collection]);
+  }
+
+  const packRulesVersion = pack?.metadata?.flags?.dnd5e?.rulesVersion;
+  if (!packRulesVersion) return true;
+
+  const worldRulesVersion = getDnd5ePackRulesVersionSetting();
+  if (!worldRulesVersion) return true;
+  return packRulesVersion === worldRulesVersion;
+}
+
+function getDnd5ePackSourceConfiguration() {
+  try {
+    const fromApi = globalThis.dnd5e?.settings?.packSourceConfiguration;
+    if (fromApi && typeof fromApi === 'object') return fromApi;
+  } catch (_) {
+    // dnd5e API is unavailable in unit tests and older systems.
+  }
+
+  try {
+    if (game?.settings?.get) {
+      const value = game.settings.get('dnd5e', 'packSourceConfiguration');
+      if (value && typeof value === 'object') return value;
+    }
+  } catch (_) {
+    // Setting is absent on older dnd5e versions.
+  }
+
+  return {};
+}
+
+function getDnd5ePackRulesVersionSetting() {
+  try {
+    const fromApi = globalThis.dnd5e?.settings?.rulesVersion;
+    if (fromApi) return fromApi;
+  } catch (_) {
+    // dnd5e API is unavailable in unit tests and older systems.
+  }
+
+  try {
+    if (game?.settings?.get) return game.settings.get('dnd5e', 'rulesVersion') || null;
+  } catch (_) {
+    // Setting is absent on older dnd5e versions.
+  }
+
+  return null;
 }
 
 export function getAdvancementValue(advancement, key) {
@@ -2147,6 +2193,95 @@ export const deleteActorItem = async (actor, itemId) => {
  * @returns {Promise<void>} A promise that resolves when the source is updated
  */
 
+/** Cached lightweight subclass pack index (see getSubclassPackIndexEntries). */
+let subclassPackIndexCache = null;
+let subclassPackIndexCacheKey = null;
+let subclassPackIndexInflight = null;
+
+const SUBCLASS_INDEX_KEYS = ["name->label", "img", "type", "folder", "uuid->value", "_id"];
+const SUBCLASS_INDEX_EXTRA_FIELDS = ["system.classIdentifier", "system.identifier", "system.source.rules"];
+
+/**
+ * Invalidate the cached subclass pack index (e.g. after compendium source settings change).
+ */
+export function invalidateSubclassPackIndexCache() {
+  subclassPackIndexCache = null;
+  subclassPackIndexCacheKey = null;
+  subclassPackIndexInflight = null;
+}
+
+function subclassPacksCacheKey(packs) {
+  return (packs || [])
+    .map((pack) => pack?.metadata?.id || pack?.collection || pack?.metadata?.name || '')
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
+/**
+ * Load (and cache) a lightweight index of configured subclass source packs,
+ * including system.classIdentifier for filtering. Avoids re-calling pack.getIndex
+ * on every class selection (#282).
+ *
+ * @param {Array} [packs] - Compendium packs; defaults to subclasses setting packs
+ * @returns {Promise<Array>} Index entries with label/img/type/uuid/system.classIdentifier
+ */
+export async function getSubclassPackIndexEntries(packs = getPacksFromSettings('subclasses')) {
+  const key = subclassPacksCacheKey(packs);
+  if (subclassPackIndexCache && subclassPackIndexCacheKey === key) {
+    return subclassPackIndexCache;
+  }
+  if (subclassPackIndexInflight && subclassPackIndexCacheKey === key) {
+    return subclassPackIndexInflight;
+  }
+
+  subclassPackIndexCacheKey = key;
+  subclassPackIndexInflight = (async () => {
+    const entries = await extractItemsFromPacksAsync(
+      packs || [],
+      SUBCLASS_INDEX_KEYS,
+      SUBCLASS_INDEX_EXTRA_FIELDS,
+    );
+    subclassPackIndexCache = entries;
+    subclassPackIndexInflight = null;
+    return entries;
+  })();
+
+  try {
+    return await subclassPackIndexInflight;
+  } catch (error) {
+    subclassPackIndexInflight = null;
+    subclassPackIndexCache = null;
+    subclassPackIndexCacheKey = null;
+    throw error;
+  }
+}
+
+/**
+ * Subclass dropdown options for a class identifier, from a cached pack index.
+ * Only index metadata is loaded here; full documents stay on fromUuid(selected).
+ *
+ * @param {string|null|undefined} classIdentifier
+ * @param {Array} [packs]
+ * @returns {Promise<Array>} Sorted subclass select options
+ */
+export async function getFilteredSubclassesForClassIdentifier(
+  classIdentifier,
+  packs = getPacksFromSettings('subclasses'),
+) {
+  if (!classIdentifier) return [];
+
+  const entries = await getSubclassPackIndexEntries(packs);
+  const showPackLabelInSelect = safeGetSetting(MODULE_ID, 'showPackLabelInSelect', false);
+
+  // aitool: after the class filter, so identifiers are only compared within one class
+  return hideSupersededItems(entries
+    .filter((entry) => entry.type === 'subclass' && entry.system?.classIdentifier == classIdentifier))
+    .sort((a, b) =>
+      a.label.localeCompare(showPackLabelInSelect ? b.compoundLabel : b.label),
+    );
+}
+
 /**
  * Spells the custom spell picker offers for an ItemChoice advancement flow: the spells in the
  * configured spell compendiums, narrowed by the advancement's level, spell list and school.
@@ -2294,11 +2429,12 @@ export function autoAssignSources() {
       );
 
       const spellPackByContent = sourceType === 'spells' && packIndexHasDocumentType(pack, 'spell');
+      const spellPackEnabled = sourceType !== 'spells' || isSpellPackEnabledForAutoAssign(pack);
 
       // Only apply filtering by name if the setting is enabled
       if (filterByName) {
         if (sourceType === 'spells') {
-          if (!hasExclusion && (hasMatch || spellPackByContent)) {
+          if (!hasExclusion && spellPackEnabled && (hasMatch || spellPackByContent)) {
             autoAssigned[sourceType].push(pack.collection);
           }
         } else if (hasMatch && !hasExclusion) {
@@ -2314,7 +2450,7 @@ export function autoAssignSources() {
         }
         if (sourceType === 'spells') {
           if (hasExclusion) continue;
-          if (hasMatch || spellPackByContent) {
+          if (spellPackEnabled && (hasMatch || spellPackByContent)) {
             autoAssigned[sourceType].push(pack.collection);
           }
           continue;

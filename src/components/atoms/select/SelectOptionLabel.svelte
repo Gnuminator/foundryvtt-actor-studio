@@ -1,14 +1,13 @@
 <script>
-  import { stripSourceLabels } from "~/src/helpers/selectOptionLabel.js";
+  import { stripSourceBookLabels } from '~/src/helpers/Utility.js';
 
   export let label;
   export let enrichedLabel = undefined;
   export let enableEnrichment = false;
   export let showPackLabel = false;
   export let sourceBook = undefined;
-  export let labelCleaned = false;
 
-  const displayLabel = stripSourceLabels(label, labelCleaned);
+  $: displayLabel = stripSourceBookLabels(label);
   $: displaySourceBook = typeof sourceBook === 'string' && sourceBook
     ? sourceBook.split('.')[0].replace(/^Compendium\./, '').replace(/-/g, ' ')
     : '';

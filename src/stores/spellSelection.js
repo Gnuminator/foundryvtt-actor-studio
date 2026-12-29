@@ -2,9 +2,13 @@ import { writable, derived, get } from 'svelte/store';
 import { MODULE_ID } from '~/src/helpers/constants';
 import { getPacksFromSettings, extractItemsFromPacksAsync, advancementEntriesToArray } from '~/src/helpers/Utility';
 import { readOnlyTabs, characterClass, characterSubClass, isLevelUp, newLevelValueForExistingClass, levelUpClassObject, classUuidForLevelUp } from '~/src/stores/index';
-import { determineSpellListClass, parseSpellcastingFromDescription } from '~/src/helpers/LevelUpStateMachine';
+import {
+  determineSpellListClass,
+  parseSpellcastingFromDescription,
+  resolveSpellSourceClassIdentifier
+} from '~/src/helpers/LevelUpStateMachine';
 import { collectTcrSpellClassUuids } from '~/src/helpers/tcrSpellClassUuids';
-import { prepareSpellItemData } from '~/src/helpers/spellItemData';
+import { prepareSpellEffects } from '~/src/helpers/spellItemData';
 import {
   collectModuleSpellListPageUuids,
   isSpellAllowedByListMembership,
@@ -12,9 +16,21 @@ import {
   resolveSpellListMembership,
   spellHasClassAssignment as spellHasClassAssignmentFromLists
 } from '~/src/helpers/spellListJournalFilter';
+import {
+  fetchClassSpellsViaCompendiumBrowser,
+  mapSpellDocToAvailableSpell,
+  warnAboutMissingSpellSources
+} from '~/src/helpers/spellLoading';
 import DTPlugin from '~/src/plugins/donation-tracker';
 import { actorInGame } from '~/src/stores/storeDefinitions';
-import { getSpellLimitsForClassLevel, getSpellDeltaForClassLevel, getEffectCantripBonus } from '~/src/helpers/spellProgression';
+import {
+  getSpellLimitsForClassLevel,
+  getSpellDeltaForClassLevel,
+  getEffectCantripBonus,
+  resolveMaxSpellLevelForClassSelection,
+  selectionClassLevelForSpells,
+  maxSpellLevelForProgression,
+} from '~/src/helpers/spellProgression';
 
 // Import spellsKnown data for determining spell limits
 // Safe logging shim to avoid test failures when certain log methods (g/p) are missing
@@ -214,98 +230,147 @@ export const isSpellcaster = derived(
   }
 );
 
-// Derived store to get maximum spell level character can cast
-export const maxSpellLevel = derived(
-  [currentCharacter, isLevelUp, newLevelValueForExistingClass],
-  ([$currentCharacter, $isLevelUp, $newLevelValueForExistingClass]) => {
-    if (!$currentCharacter) return 0;
+function classIdentifierOf(classDoc) {
+  return String(
+    classDoc?.system?.identifier
+    || classDoc?.identifier
+    || classDoc?.name
+    || ''
+  ).toLowerCase();
+}
 
-    const actorData = $currentCharacter.system || $currentCharacter.data?.data;
-    if (!actorData) return 0;
+function actorClassIdentifiers(actor) {
+  const identifiers = new Set();
+  const items = actor?.items;
+  const itemList = Array.isArray(items)
+    ? items
+    : (items && typeof items[Symbol.iterator] === 'function' ? [...items] : []);
 
-    let hasPactMagic = false;
+  for (const item of itemList) {
+    if (item?.type !== 'class') continue;
+    const identifier = classIdentifierOf(item);
+    if (identifier) identifiers.add(identifier);
+  }
 
-    // Method 1: Check actor.system.spells (D&D 5e standard structure)
-    if (actorData.spells) {
-      let maxLevel = 0;
-      Object.keys(actorData.spells).forEach(slotKey => {
-        const slotData = actorData.spells[slotKey];
-        
-        // Handle regular spell slots (spell1, spell2, etc.)
-        if (slotKey.startsWith('spell') && slotData) {
-          const slotLevel = parseInt(slotKey.replace('spell', ''));
-          // Check if this spell level has any available slots
-          if (slotLevel > maxLevel && slotData.max > 0) {
+  const classes = actor?.classes || actor?.system?.classes || {};
+  for (const [key, classData] of Object.entries(classes)) {
+    const identifier = classIdentifierOf(classData) || String(key || '').toLowerCase();
+    if (identifier) identifiers.add(identifier);
+  }
+
+  return identifiers;
+}
+
+function actorMatchesSelectedClass(actor, classDoc) {
+  const selected = classIdentifierOf(classDoc);
+  if (!actor || !selected) return false;
+  return actorClassIdentifiers(actor).has(selected);
+}
+
+/**
+ * During character creation, ignore a leftover actor from a previous session
+ * unless it already has the class currently being created.
+ */
+function spellSelectionActorForSession(actor, classDoc, isLevelUp) {
+  if (isLevelUp) return actor;
+  if (!classDoc) return actor;
+  if (actorMatchesSelectedClass(actor, classDoc)) return actor;
+  return null;
+}
+
+function maxSpellLevelFromActorSlots(actorData) {
+  let hasPactMagic = false;
+  let maxLevel = 0;
+
+  if (actorData.spells) {
+    Object.keys(actorData.spells).forEach(slotKey => {
+      const slotData = actorData.spells[slotKey];
+
+      if (slotKey.startsWith('spell') && slotData) {
+        const slotLevel = parseInt(slotKey.replace('spell', ''));
+        if (slotLevel > maxLevel && slotData.max > 0) {
+          maxLevel = slotLevel;
+        }
+      }
+
+      if (slotKey === 'pact' && slotData && slotData.max > 0) {
+        hasPactMagic = true;
+      }
+    });
+  }
+
+  if (maxLevel > 0) return { maxLevel, hasPactMagic };
+
+  if (actorData.spellcasting) {
+    Object.values(actorData.spellcasting).forEach(spellcastingData => {
+      if (!spellcastingData?.slots) return;
+      Object.keys(spellcastingData.slots).forEach(slot => {
+        if (slot.startsWith('spell')) {
+          const slotLevel = parseInt(slot.replace('spell', ''));
+          if (slotLevel > maxLevel && spellcastingData.slots[slot].max > 0) {
             maxLevel = slotLevel;
           }
         }
-        
-        // Handle warlock pact magic slots (pact)
-        if (slotKey === 'pact' && slotData && slotData.max > 0) {
+        if (slot === 'pact' && spellcastingData.slots[slot].max > 0) {
           hasPactMagic = true;
         }
       });
-      
-      if (maxLevel > 0) {
-        window.GAS.log.d('[SPELLS] maxSpellLevel from actor.system.spells:', maxLevel);
-        return maxLevel;
-      }
-    }
+    });
+  }
 
-    // Method 2: Fallback to old spellcasting structure
-    if (actorData.spellcasting) {
-      let maxLevel = 0;
-      Object.values(actorData.spellcasting).forEach(spellcastingData => {
-        if (spellcastingData.slots) {
-          Object.keys(spellcastingData.slots).forEach(slot => {
-            // Handle regular spell slots
-            if (slot.startsWith('spell')) {
-              const slotLevel = parseInt(slot.replace('spell', ''));
-              if (slotLevel > maxLevel && spellcastingData.slots[slot].max > 0) {
-                maxLevel = slotLevel;
-              }
-            }
-            // Handle pact magic
-            if (slot === 'pact' && spellcastingData.slots[slot].max > 0) {
-              hasPactMagic = true;
-            }
-          });
-        }
+  return { maxLevel, hasPactMagic };
+}
+
+// Derived store to get maximum spell level the selected class can learn
+export const maxSpellLevel = derived(
+  [currentCharacter, isLevelUp, newLevelValueForExistingClass, levelUpClassObject, characterClass, characterSubClass],
+  ([$currentCharacter, $isLevelUp, $newLevelValueForExistingClass, $levelUpClassObject, $characterClass, $characterSubClass]) => {
+    const sessionActor = spellSelectionActorForSession($currentCharacter, $characterClass, $isLevelUp);
+    const selectionClass = ($isLevelUp && $levelUpClassObject) ? $levelUpClassObject : $characterClass;
+
+    if (!sessionActor && !(!$isLevelUp && selectionClass)) return 0;
+
+    const actorData = sessionActor?.system || sessionActor?.data?.data || {};
+    if (sessionActor && !sessionActor.system && !sessionActor.data?.data) return 0;
+
+    const classLevel = $isLevelUp
+      ? selectionClassLevelForSpells({
+        actor: sessionActor,
+        classDoc: selectionClass,
+        isLevelUp: $isLevelUp,
+        newLevelValue: $newLevelValueForExistingClass
+      })
+      : 1; // Character creation is always level 1
+    const rulesVersion = window.GAS?.dnd5eRules || '2014';
+    const classMax = resolveMaxSpellLevelForClassSelection({
+      classDoc: selectionClass,
+      subclassDoc: $characterSubClass,
+      classIdentifier: classIdentifierOf(selectionClass),
+      classLevel,
+      rulesVersion,
+      actor: sessionActor
+    });
+
+    if (classMax.progression && classMax.progression !== 'none') {
+      window.GAS.log.d('[SPELLS] maxSpellLevel from class level:', classMax.maxSpellLevel, {
+        classLevel,
+        progression: classMax.progression
       });
-      
-      if (maxLevel > 0) {
-        window.GAS.log.d('[SPELLS] maxSpellLevel from actor.system.spellcasting:', maxLevel);
-        return maxLevel;
-      }
+      return classMax.maxSpellLevel;
     }
 
-    // Method 3: If we found pact magic, calculate warlock spell level from class level
-    if (hasPactMagic) {
-      // Get the character's level
-      let characterLevel = 1;
-      if (actorData.details?.level) {
-        characterLevel = actorData.details.level;
-      } else if ($isLevelUp && $newLevelValueForExistingClass) {
-        characterLevel = $newLevelValueForExistingClass;
-      } else if (actorData.classes) {
-        // Sum up all class levels
-        characterLevel = Object.values(actorData.classes).reduce((total, cls) => {
-          return total + (cls.levels || cls.system?.levels || 0);
-        }, 0);
-      }
+    // Unknown custom class: fall back to actor slots / pact magic.
+    const slotInfo = maxSpellLevelFromActorSlots(actorData);
+    if (sessionActor && slotInfo.maxLevel > 0) {
+      window.GAS.log.d('[SPELLS] maxSpellLevel from actor slots:', slotInfo.maxLevel);
+      return slotInfo.maxLevel;
+    }
 
-      // Warlock spell level progression (2014 rules - standard for Pact Magic)
-      // Based on D&D 5e warlock table: spell levels increase at 3, 5, 7, and 9
-      let warlockSpellLevel = 0;
-      if (characterLevel >= 9) warlockSpellLevel = 5;
-      else if (characterLevel >= 7) warlockSpellLevel = 4;
-      else if (characterLevel >= 5) warlockSpellLevel = 3;
-      else if (characterLevel >= 3) warlockSpellLevel = 2;
-      else if (characterLevel >= 1) warlockSpellLevel = 1;
-
-      if (warlockSpellLevel > 0) {
-        window.GAS.log.d('[SPELLS] maxSpellLevel from warlock pact magic calculation:', warlockSpellLevel, 'at level:', characterLevel);
-        return warlockSpellLevel;
+    if (sessionActor && slotInfo.hasPactMagic) {
+      const pactLevel = maxSpellLevelForProgression('pact', classLevel);
+      if (pactLevel > 0) {
+        window.GAS.log.d('[SPELLS] maxSpellLevel from warlock pact magic calculation:', pactLevel, 'at class level:', classLevel);
+        return pactLevel;
       }
     }
 
@@ -421,6 +486,67 @@ function getSpellcastingSubclassIdentifier(actor) {
   return '';
 }
 
+function scaleEntriesFromSubclass(subclassItem) {
+  const entries = [];
+  const pushAll = (value) => {
+    if (!value) return;
+    if (Array.isArray(value)) entries.push(...value);
+    else if (typeof value.values === 'function') entries.push(...value.values());
+    else if (typeof value === 'object') entries.push(...Object.values(value));
+  };
+
+  pushAll(advancementEntriesToArray(subclassItem?.system?.advancement));
+  pushAll(subclassItem?.advancement?.byId);
+  pushAll(subclassItem?.document?.advancement?.byId);
+  return entries.filter((entry) => entry?.type === 'ScaleValue');
+}
+
+function scaleCountAtLevel(advancement, level) {
+  const scale = advancement?.configuration?.scale;
+  if (!scale || typeof scale !== 'object') return null;
+
+  const keys = (scale instanceof Map ? Array.from(scale.keys()) : Object.keys(scale))
+    .map((key) => Number(key))
+    .filter((key) => Number.isFinite(key) && key <= level)
+    .sort((a, b) => b - a);
+  if (!keys.length) return 0;
+
+  const entry = scale instanceof Map
+    ? (scale.get(keys[0]) ?? scale.get(String(keys[0])))
+    : (scale[keys[0]] ?? scale[String(keys[0])]);
+  const raw = (entry && typeof entry === 'object') ? (entry.value ?? entry.number ?? entry.n) : entry;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Read Cantrips Known / Spells Known from dnd5e ScaleValue configuration.scale.
+ * ScaleValue.levels is the list of class levels, not the spell counts.
+ */
+function readSubclassScaleSpellLimits(subclassItem, level) {
+  const advancements = scaleEntriesFromSubclass(subclassItem);
+  let cantrips = null;
+  let spells = null;
+  let sawScale = false;
+
+  for (const advancement of advancements) {
+    if (!advancement?.configuration?.scale) continue;
+    sawScale = true;
+    const title = String(advancement.title || '').toLowerCase();
+    const count = scaleCountAtLevel(advancement, level);
+    if (count === null) continue;
+    if (title.includes('cantrip')) cantrips = count;
+    else if (title.includes('spell')) spells = count;
+  }
+
+  if (!sawScale) return null;
+  return {
+    cantrips: Math.max(0, cantrips ?? 0),
+    spells: Math.max(0, spells ?? 0),
+    hasAllSpells: false,
+  };
+}
+
 // Helper function to parse spell limits from advancement data
 function parseSpellLimitsFromAdvancement(subclassItem, level) {
   if (!subclassItem) {
@@ -446,6 +572,12 @@ function parseSpellLimitsFromAdvancement(subclassItem, level) {
   if (!hasSpellcastingProgression) {
     window.GAS.log.d('[SPELLS] parseSpellLimitsFromAdvancement: Subclass does NOT grant spellcasting, returning null');
     return null;
+  }
+
+  const scaleLimits = readSubclassScaleSpellLimits(subclassItem, level);
+  if (scaleLimits) {
+    window.GAS.log.d('[SPELLS] parseSpellLimitsFromAdvancement: Using ScaleValue configuration.scale', scaleLimits);
+    return scaleLimits;
   }
   
   // Try multiple possible locations for the advancement data
@@ -603,6 +735,8 @@ function parseSpellLimitsFromAdvancement(subclassItem, level) {
 const baseSpellLimits = derived(
   [characterClass, levelUpClassObject, classUuidForLevelUp, isLevelUp, newLevelValueForExistingClass, currentCharacter],
   ([$characterClass, $levelUpClassObject, $classUuidForLevelUp, $isLevelUp, $newLevelValueForExistingClass, $currentCharacter]) => {
+    const sessionActor = spellSelectionActorForSession($currentCharacter, $characterClass, $isLevelUp);
+
     // Calculate the effective character level for spell selection
     // For character creation: Always use level 1
     // For level-up: Use the new level value
@@ -614,7 +748,7 @@ const baseSpellLimits = derived(
     // During level-up, prefer the class the user selected to level (levelUpClassObject)
     const spellListClass = ($isLevelUp && $levelUpClassObject)
       ? ($levelUpClassObject.system?.identifier || $levelUpClassObject.name || $levelUpClassObject.label)
-      : determineSpellListClass($currentCharacter);
+      : determineSpellListClass(sessionActor);
 
     const className = spellListClass
       || $characterClass?.system?.identifier
@@ -627,7 +761,7 @@ const baseSpellLimits = derived(
     const resolvedClassName = className || $classUuidForLevelUp;
 
     const getFirstActorClassIdentifier = () => {
-      const actorItems = $currentCharacter?.items;
+      const actorItems = sessionActor?.items;
       if (!actorItems) return null;
 
       const classItem = typeof actorItems.find === 'function'
@@ -664,7 +798,7 @@ const baseSpellLimits = derived(
       if (doc) {
         normalizedClassName = doc.system?.identifier || doc.name || normalizedClassName;
       } else {
-        const actorItemIdentifier = getClassIdentifierFromActorItemUuid(normalizedClassName, $currentCharacter);
+        const actorItemIdentifier = getClassIdentifierFromActorItemUuid(normalizedClassName, sessionActor);
         if (actorItemIdentifier) {
           normalizedClassName = actorItemIdentifier;
         } else {
@@ -692,13 +826,13 @@ const baseSpellLimits = derived(
       isLevelUp: $isLevelUp,
       effectiveCharacterLevel,
       newLevelValue: $newLevelValueForExistingClass,
-      hasCharacter: !!$currentCharacter,
-      currentCharacterType: typeof $currentCharacter,
-      currentCharacterKeys: $currentCharacter ? Object.keys($currentCharacter).slice(0, 10) : 'null',
-      currentCharacterName: $currentCharacter?.name || 'no name'
+      hasCharacter: !!sessionActor,
+      currentCharacterType: typeof sessionActor,
+      currentCharacterKeys: sessionActor ? Object.keys(sessionActor).slice(0, 10) : 'null',
+      currentCharacterName: sessionActor?.name || 'no name'
     });
 
-    const subclassLimits = getSpellLimitsFromSubclassAdvancement($currentCharacter, effectiveCharacterLevel);
+    const subclassLimits = getSpellLimitsFromSubclassAdvancement(sessionActor, effectiveCharacterLevel);
     
     window.GAS.log.d('🔍 [spellLimits] SUBCLASS LIMITS RESULT:', subclassLimits);
     
@@ -712,12 +846,12 @@ const baseSpellLimits = derived(
           newLevel: $newLevelValueForExistingClass
         });
         
-        const oldSubclassLimits = getSpellLimitsFromSubclassAdvancement($currentCharacter, oldLevel);
+        const oldSubclassLimits = getSpellLimitsFromSubclassAdvancement(sessionActor, oldLevel);
         
         window.GAS.log.d('📊 [spellLimits] OLD LEVEL LIMITS:', oldSubclassLimits);
         
         const isFirstThirdCasterSpellLevel = oldLevel === 2 && $newLevelValueForExistingClass === 3;
-        const spellcastingSubclassIdentifier = getSpellcastingSubclassIdentifier($currentCharacter);
+        const spellcastingSubclassIdentifier = getSpellcastingSubclassIdentifier(sessionActor);
         const isKnownThirdCasterSubclass = ['eldritch-knight', 'eldritchknight', 'arcane-trickster', 'arcanetrickster', 'trickster']
           .includes(spellcastingSubclassIdentifier);
 
@@ -892,105 +1026,23 @@ export const spellProgress = derived(
     // Special case: Level-up with no spell level increases for "All spells" classes
     if ($isLevelUp && hasAllSpells && $characterClass && $newLevelValueForExistingClass) {
       const className = $characterClass.name || $characterClass.label || $characterClass;
-
-      // Calculate max spell levels for old and new levels
-      const getMaxSpellLevelForClass = (level, className, actor = null) => {
-        // Get the current D&D rules version
-        const rulesVersion = window.GAS?.dnd5eRules || '2014';
-        const is2024Rules = rulesVersion === '2024';
-        
-        // If we have an actor, try to determine spellcasting progression from actor's spellcasting system
-        if (actor) {
-          const actorData = actor.system || actor.data?.data;
-          if (actorData?.spellcasting) {
-            // Check if this is subclass spellcasting (like Eldritch Knight)
-            const spellcastingEntries = Object.values(actorData.spellcasting);
-            for (const entry of spellcastingEntries) {
-              if (entry.progression) {
-                // Use the progression from the actor's spellcasting system
-                return getMaxSpellLevelByProgression(level, entry.progression, is2024Rules);
-              }
-            }
-          }
-        }
-        
-        // Fallback to class-based detection
-        return getMaxSpellLevelByClassName(level, className, is2024Rules);
-      };
-
-      // Helper function to calculate max spell level by progression type
-      const getMaxSpellLevelByProgression = (level, progression, is2024Rules) => {
-        switch (progression) {
-          case 'full':
-            return Math.min(9, Math.ceil(level / 2));
-          case 'half':
-            if (is2024Rules) {
-              return Math.min(5, Math.ceil(level / 4));
-            } else {
-              return Math.min(5, Math.ceil((level - 1) / 4));
-            }
-          case 'third':
-            return Math.min(4, Math.ceil((level - 2) / 6));
-          case 'pact':
-            // Warlock progression
-            if (level >= 17) return 5;
-            if (level >= 11) return 3;
-            if (level >= 7) return 2;
-            if (level >= 1) return 1;
-            return 0;
-          default:
-            return 0;
-        }
-      };
-
-      // Helper function to calculate max spell level by class name (fallback)
-      const getMaxSpellLevelByClassName = (level, className, is2024Rules) => {
-        const normalizedClassName = String(className || '').toLowerCase().trim();
-        const fullCasters = ['bard', 'cleric', 'druid', 'sorcerer', 'wizard'];
-        const halfCasters = ['paladin', 'ranger'];
-        const thirdCasters = ['arcane trickster', 'eldritch knight'];
-        const warlockProgression = ['warlock'];
-
-        if (fullCasters.includes(normalizedClassName)) {
-          return Math.min(9, Math.ceil(level / 2));
-        } else if (halfCasters.includes(normalizedClassName)) {
-          // Half casters: Different progression for 2014 vs 2024 rules
-          if (is2024Rules) {
-            // 2024 rules: Half casters start spellcasting at level 1
-            return Math.min(5, Math.ceil(level / 4));
-          } else {
-            // 2014 rules: Half casters start spellcasting at level 2
-            return Math.min(5, Math.ceil((level - 1) / 4));
-          }
-        } else if (thirdCasters.includes(normalizedClassName)) {
-          return Math.min(4, Math.ceil((level - 2) / 6));
-        } else if (warlockProgression.includes(normalizedClassName)) {
-          // Warlocks have their own progression based on D&D 5e warlock table
-          // Spell levels increase at 3, 5, 7, and 9
-          if (level >= 9) return 5;
-          if (level >= 7) return 4;
-          if (level >= 5) return 3;
-          if (level >= 3) return 2;
-          if (level >= 1) return 1;
-          return 0;
-        } else if (normalizedClassName === 'artificer') {
-          // Artificers: Different progression for 2014 vs 2024 rules
-          if (is2024Rules) {
-            // 2024 rules: Artificers start spellcasting at level 1
-            return Math.min(5, Math.ceil(level / 4));
-          } else {
-            // 2014 rules: Artificers start spellcasting at level 2
-            if (level < 2) return 0;
-            return Math.min(5, Math.ceil((level - 1) / 4));
-          }
-        }
-        return 0;
-      };
-
-      // Get the current character for spellcasting detection
+      const rulesVersion = window.GAS?.dnd5eRules || '2014';
       const currentActor = get(currentCharacter);
-      const oldMaxSpellLevel = getMaxSpellLevelForClass($newLevelValueForExistingClass - 1, className, currentActor);
-      const newMaxSpellLevel = getMaxSpellLevelForClass($newLevelValueForExistingClass, className, currentActor);
+      const classDoc = get(levelUpClassObject) || $characterClass;
+      const oldMaxSpellLevel = resolveMaxSpellLevelForClassSelection({
+        classDoc,
+        classIdentifier: className,
+        classLevel: $newLevelValueForExistingClass - 1,
+        rulesVersion,
+        actor: currentActor
+      }).maxSpellLevel;
+      const newMaxSpellLevel = resolveMaxSpellLevelForClassSelection({
+        classDoc,
+        classIdentifier: className,
+        classLevel: $newLevelValueForExistingClass,
+        rulesVersion,
+        actor: currentActor
+      }).maxSpellLevel;
 
       // If no new spell levels gained AND no new cantrips to select, mark as complete automatically
       if (newMaxSpellLevel <= oldMaxSpellLevel && $spellLimits.cantrips === 0) {
@@ -1092,11 +1144,17 @@ function watchActorForSpellLimits(actor) {
   }
 }
 
+export function resetSpellSelectionState() {
+  selectedSpells.set(new Map());
+  availableSpells.set([]);
+  currentCharacter.set(null);
+}
+
 // Function to initialize character data for spell selection
 export function initializeSpellSelection(actor) {
   try {
     // Clear previous spell selections to prevent persistence across characters
-    selectedSpells.set(new Map());
+    resetSpellSelectionState();
     window.GAS.log.d('[SPELLS DEBUG] Cleared previous spell selections');
 
     // Effects from items added a moment ago (Divine Order) only reach system.scale after the actor
@@ -1128,8 +1186,172 @@ export function initializeSpellSelection(actor) {
   }
 }
 
+const spellPackDocumentCache = new Map();
+const spellPackIndexCache = new Map();
+const spellResultCache = new Map();
+const spellResultInflight = new Map();
+let spellCacheHooksBound = false;
+
+function packCacheId(pack) {
+  return pack?.collection || pack?.metadata?.id || pack?.metadata?.name || '';
+}
+
+export function invalidateSpellLoadCache() {
+  spellPackDocumentCache.clear();
+  spellPackIndexCache.clear();
+  spellResultCache.clear();
+  spellResultInflight.clear();
+}
+
+function bindSpellCacheInvalidation() {
+  if (spellCacheHooksBound || typeof Hooks === 'undefined' || typeof Hooks.on !== 'function') return;
+  spellCacheHooksBound = true;
+  Hooks.on('updateCompendium', () => invalidateSpellLoadCache());
+  Hooks.on('createCompendium', () => invalidateSpellLoadCache());
+  Hooks.on('deleteCompendium', () => invalidateSpellLoadCache());
+  for (const hook of [
+    'createJournalEntry',
+    'updateJournalEntry',
+    'deleteJournalEntry',
+    'createJournalEntryPage',
+    'updateJournalEntryPage',
+    'deleteJournalEntryPage'
+  ]) {
+    Hooks.on(hook, () => invalidateSpellLoadCache());
+  }
+  Hooks.on('updateSetting', (setting) => {
+    const key = setting?.key || '';
+    if (key === `${MODULE_ID}.customSpellLists` || key === `${MODULE_ID}.compendiumSources`) {
+      invalidateSpellLoadCache();
+    }
+  });
+}
+
+function cachedPackDocuments(pack) {
+  bindSpellCacheInvalidation();
+  const key = packCacheId(pack);
+  const cached = spellPackDocumentCache.get(key);
+  if (cached) return cached;
+  const pending = Promise.resolve()
+    .then(() => pack.getDocuments())
+    .catch((error) => {
+      spellPackDocumentCache.delete(key);
+      throw error;
+    });
+  spellPackDocumentCache.set(key, pending);
+  return pending;
+}
+
+function cachedPackIndex(pack, options) {
+  bindSpellCacheInvalidation();
+  const fields = [...(options?.fields || [])].sort().join(',');
+  const key = `${packCacheId(pack)}::${fields}`;
+  const cached = spellPackIndexCache.get(key);
+  if (cached) return cached;
+  const pending = Promise.resolve()
+    .then(() => pack.getIndex(options))
+    .catch((error) => {
+      spellPackIndexCache.delete(key);
+      throw error;
+    });
+  spellPackIndexCache.set(key, pending);
+  return pending;
+}
+
+function settingValue(key, fallback) {
+  try {
+    if (typeof game === 'undefined' || !game.settings?.get) return fallback;
+    const value = game.settings.get(MODULE_ID, key);
+    return value === undefined ? fallback : value;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function spellLoadCacheKey(characterClassName) {
+  const packs = getPacksFromSettings('spells') || [];
+  const ids = Array.isArray(characterClassName) ? characterClassName : [characterClassName];
+  const tcrActive = typeof game !== 'undefined' && game.modules?.get('tcr-main-module')?.active;
+  let tcrUuids = [];
+  if (tcrActive) {
+    try {
+      const levelUp = get(isLevelUp);
+      tcrUuids = collectTcrSpellClassUuids({
+        actor: get(currentCharacter),
+        selectedClass: levelUp ? null : get(characterClass),
+        selectedSubClass: levelUp ? null : get(characterSubClass),
+        levelUpClass: levelUp ? get(levelUpClassObject) : null,
+        levelUpClassUuid: levelUp ? get(classUuidForLevelUp) : null
+      });
+    } catch (_) {
+      tcrUuids = [];
+    }
+  }
+
+  return JSON.stringify({
+    ids: ids.map((id) => String(id || '').toLowerCase()).filter(Boolean).sort(),
+    packs: packs.map(packCacheId),
+    version: window.GAS?.dnd5eVersion ?? null,
+    tcr: Boolean(tcrActive),
+    tcrUuids: [...tcrUuids].map(String).sort(),
+    customLists: isCustomSpellListFilteringEnabled(),
+    dt: settingValue('enable-donation-tracker', false),
+    dtUnregistered: settingValue('enable-donation-tracker-unregistered-access', false),
+    user: typeof game !== 'undefined' ? game.user?.id ?? null : null,
+    gm: typeof game !== 'undefined' ? Boolean(game.user?.isGM) : false
+  });
+}
+
+/**
+ * Fetch spells, reusing cached compendium documents and previously filtered results.
+ */
+export async function loadAvailableSpells(characterClassName = null, options = {}) {
+  const {
+    isCancelled = () => false,
+    commit = true
+  } = options || {};
+
+  const key = spellLoadCacheKey(characterClassName);
+  let spells = spellResultCache.get(key);
+
+  if (!spells) {
+    let pending = spellResultInflight.get(key);
+    if (!pending) {
+      const outcome = { failed: false };
+      pending = loadAvailableSpellsUncached(characterClassName, {
+        ...options,
+        commit: false,
+        isCancelled: () => false,
+        outcome
+      }).then((loaded) => {
+        const result = Array.isArray(loaded) ? loaded : [];
+        if (spellResultInflight.get(key) === pending) {
+          if (!outcome.failed) spellResultCache.set(key, result);
+          spellResultInflight.delete(key);
+        }
+        return result;
+      }).catch((error) => {
+        if (spellResultInflight.get(key) === pending) spellResultInflight.delete(key);
+        throw error;
+      });
+      spellResultInflight.set(key, pending);
+    }
+    spells = await pending;
+  }
+
+  if (commit && !isCancelled()) availableSpells.set(spells);
+  return spells;
+}
+
 // Function to fetch spells from compendiums with hybrid approach for class filtering
-export async function loadAvailableSpells(characterClassName = null) {
+async function loadAvailableSpellsUncached(characterClassName = null, options = {}) {
+  const {
+    notifyMissingSources = true,
+    isCancelled = () => false,
+    commit = true,
+    outcome = null
+  } = options || {};
+
   try {
     // Get spell compendium sources from settings
     const packs = getPacksFromSettings("spells");
@@ -1143,11 +1365,13 @@ export async function loadAvailableSpells(characterClassName = null) {
     });
 
     if (!packs || packs.length === 0) {
-      availableSpells.set([]);
+      if (commit && !isCancelled()) availableSpells.set([]);
       console.warn("[SPELLS DEBUG] No spell compendiums configured in settings");
       // window.GAS.log.d("[SPELLS DEBUG] No spell compendiums configured");
-      return;
+      return [];
     }
+
+    if (isCancelled()) return;
 
     // window.GAS.log.d('[SPELLS DEBUG] Loading spells, character class:', characterClassName);
 
@@ -1187,20 +1411,97 @@ export async function loadAvailableSpells(characterClassName = null) {
       }
     }
 
+    // dnd5e v4+: prefer CompendiumBrowser + SpellList identifiers (cross-SRD safe),
+    // then post-filter to GAS sources. Fall back to pack iteration on failure.
+    let usedCompendiumBrowser = false;
+    if (characterClassName && window.GAS?.dnd5eVersion >= 4) {
+      const cbResult = await fetchClassSpellsViaCompendiumBrowser({
+        classIdentifiers: characterClassName,
+        packs,
+        registry: globalThis.dnd5e?.registry?.spellLists
+      });
+
+      window.GAS.log.d('[SPELLS DEBUG] CompendiumBrowser spell load:', {
+        ok: cbResult.ok,
+        reason: cbResult.reason,
+        spellCount: cbResult.spells?.length || 0,
+        missingCount: cbResult.missing?.missingCount || 0
+      });
+
+      if (cbResult.ok) {
+        if (isCancelled()) return;
+        usedCompendiumBrowser = true;
+        allSpells.push(...cbResult.spells);
+        // Multi-list loads (e.g. Magic Initiate C/D/W) often report edition-rename
+        // "misses" that are noise in the UI — keep a console log only.
+        const listCount = Array.isArray(characterClassName)
+          ? characterClassName.filter(Boolean).length
+          : (characterClassName ? 1 : 0);
+        if (!isCancelled() && notifyMissingSources && listCount <= 1) {
+          warnAboutMissingSpellSources(cbResult.missing, characterClassName);
+        } else if (cbResult.missing?.missingCount) {
+          window.GAS.log.d('[SPELLS] Multi-list missing SpellList entries (UI warn suppressed):', {
+            classIdentifiers: characterClassName,
+            missingCount: cbResult.missing.missingCount,
+            expectedCount: cbResult.missing.expectedCount,
+            foundCount: cbResult.missing.foundCount
+          });
+        }
+
+        // Keep homebrew / unassigned spells available when that setting is enabled.
+        // aitool: not for a class the dnd5e registry has a list for (strict list, see the fallback below).
+        const registryCovers = [...registryClassLists([].concat(characterClassName)).values()].every(Boolean);
+        if (!registryCovers && isCustomSpellListFilteringEnabled() && spellListMembership?.hasLists) {
+          const seenUuids = new Set(allSpells.map((spell) => spell.uuid).filter(Boolean));
+          for (const pack of packs) {
+            try {
+              const index = await cachedPackIndex(pack, {
+                fields: ['system.level', 'system.school', 'system.identifier']
+              });
+              for (const entry of index.values()) {
+                if (entry.type !== 'spell' || seenUuids.has(entry.uuid)) continue;
+                const allowedLoose = isSpellAllowedByListMembership(entry, spellListMembership, true);
+                const allowedStrict = isSpellAllowedByListMembership(entry, spellListMembership, false);
+                if (allowedLoose && !allowedStrict) {
+                  allSpells.push(mapSpellDocToAvailableSpell(entry));
+                  seenUuids.add(entry.uuid);
+                }
+              }
+            } catch (error) {
+              window.GAS.log.w('[SPELLS] Failed to supplement unassigned spells from', pack.collection, error);
+            }
+          }
+        }
+      } else if (cbResult.reason && cbResult.reason !== 'unavailable') {
+        window.GAS.log.d('[SPELLS] CompendiumBrowser path unavailable, falling back to pack iteration:', cbResult.reason, cbResult.error);
+      }
+    }
+
+    // dnd5e 3.x reads full pack documents. Start every configured pack together
+    // so the loop below reuses those in-flight reads instead of loading packs one by one.
+    if (characterClassName && !(window.GAS?.dnd5eVersion >= 4)) {
+      await Promise.all(packs.map((pack) => cachedPackDocuments(pack).catch(() => [])));
+    }
+
     for (const pack of packs) {
       // window.GAS.log.d('[SPELLS DEBUG] Processing pack:', pack.collection);
 
       if (characterClassName) {
         // VERSION-BASED APPROACH: D&D 5e v4+ has class data, v3.x does not
         if (window.GAS?.dnd5eVersion >= 4) {
-          // D&D 5e v4+ - USE CLASS FILTERING (class data exists on spells)
+          if (usedCompendiumBrowser) {
+            // Class spells already loaded via CompendiumBrowser + GAS source filter.
+            continue;
+          }
+
+          // D&D 5e v4+ fallback - USE CLASS FILTERING (class data exists on spells)
           
           // Support for multiple spell lists (custom classes with array of spell lists)
           const classNamesToCheck = Array.isArray(characterClassName) ? characterClassName : [characterClassName];
           window.GAS.log.d(`[SPELLS DEBUG] D&D 5e v4+ - Processing pack with class filtering: ${pack.collection}, checking classes:`, classNamesToCheck);
 
           // Load all documents from the pack
-          const allDocs = await pack.getDocuments();
+          const allDocs = await cachedPackDocuments(pack);
           window.GAS.log.d(`[SPELLS DEBUG] Loaded ${allDocs.length} documents from ${pack.collection}`);
 
           const filteredSpells = [];
@@ -1225,64 +1526,8 @@ export async function loadAvailableSpells(characterClassName = null) {
                 : upstreamAvailable;
 
               if (availableToClass) {
-                // window.GAS.log.d(`[SPELLS DEBUG] [${doc.name}] Spell is available to class: ${characterClassName}`);
-                // Create spell object with enhanced data
-                // Avoid accessing the deprecated SpellData#preparation getter. Prefer new
-                // fields `method` and `prepared` when present, otherwise fall back to
-                // raw source (`_source`) if available, or a safe default.
-                const sys = doc.system || {};
-                const prepObj = (() => {
-                  // New API: method + prepared
-                  if (sys.method !== undefined || sys.prepared !== undefined) {
-                    return { mode: sys.method ?? 'prepared', prepared: sys.prepared ?? false };
-                  }
-                  // Avoid doc.system.preparation getter; inspect raw packed source if present
-                  const rawPrep = doc._source?.system?.preparation;
-                  if (rawPrep) {
-                    return { mode: rawPrep.mode ?? 'prepared', prepared: rawPrep.prepared ?? false };
-                  }
-                  // Fallback default
-                  return { mode: 'prepared', prepared: false };
-                })();
-
-                const spellObj = {
-                  _id: doc.id,
-                  name: doc.name,
-                  img: doc.img,
-                  type: doc.type,
-                  uuid: doc.uuid,
-                  system: {
-                    identifier: sys.identifier,
-                    level: sys.level,
-                    school: sys.school,
-                    preparation: prepObj,
-                    components: sys.components,
-                    description: sys.description,
-                    activation: sys.activation
-                  },
-                  labels: doc.labels
-                };
-                filteredSpells.push(spellObj);
-              } else {
-                // window.GAS.log.d(`[SPELLS DEBUG] [${doc.name}] Spell is NOT available to class: ${characterClassName}`);
-                // Detailed diagnostic for why this spell was filtered out
-                try {
-                  // window.GAS.log.p(`[SPELLS DEBUG] [FILTERED] ${doc.name}`, {
-                  //   pack: pack.collection,
-                  //   uuid: doc.uuid,
-                  //   name: doc.name,
-                  //   level: doc.system?.level,
-                  //   itemClasses: doc.labels.classes,
-                  //   available: availableToClass,
-                  //   characterClassName: characterClassName, 
-                  // });
-                } catch (e) {
-                  // Fallback to simple log if structured logging fails
-                  // window.GAS.log.p(`[SPELLS DEBUG] [FILTERED] ${doc.name} pack=${pack.collection} uuid=${doc.uuid} level=${doc.system?.level} labels=${String(doc.labels?.classes)} system=${String(doc.system?.classes)} available=${availableToClass}`);
-                }
+                filteredSpells.push(mapSpellDocToAvailableSpell(doc));
               }
-            } else {
-              // window.GAS.log.p(`[SPELLS DEBUG] filtered out ${doc.name} because doc type is not spell: ${doc.type}`)
             }
           }
 
@@ -1300,7 +1545,7 @@ export async function loadAvailableSpells(characterClassName = null) {
             // Load full documents so we can read flags (flags are not indexed).
             window.GAS.log.d('[SPELLS DEBUG] tcr-main-module detected – using flag-based class filtering for D&D 5e v3.x');
 
-            const allDocs = await pack.getDocuments();
+            const allDocs = await cachedPackDocuments(pack);
 
             // Filter by donation tracker permissions
             const dtFilteredDocs = filterDocumentsByDT(pack, allDocs);
@@ -1357,22 +1602,8 @@ export async function loadAvailableSpells(characterClassName = null) {
               }
 
               if (availableToClass) {
-                filteredSpells.push({
-                  _id: doc.id,
-                  name: doc.name,
-                  img: doc.img,
-                  type: doc.type,
-                  uuid: doc.uuid,
-                  system: {
-                    level: doc.system?.level || 0,
-                    school: doc.system?.school || 'unknown',
-                    preparation: { mode: 'prepared', prepared: false },
-                    components: {},
-                    description: { value: '' },
-                    activation: {}
-                  },
-                  labels: {}
-                });
+                // Preserve activation / components / properties (v3 used to stub these empty → "Unknown").
+                filteredSpells.push(mapSpellDocToAvailableSpell(doc));
               }
             }
 
@@ -1383,33 +1614,16 @@ export async function loadAvailableSpells(characterClassName = null) {
             // D&D 5e v3.x without tcr-main-module.
             // Spells themselves usually lack class labels, but PHB / other modules
             // still provide class spell lists as JournalEntryPage documents.
-            const allDocs = await pack.getDocuments();
+            const allDocs = await cachedPackDocuments(pack);
             const dtFilteredDocs = filterDocumentsByDT(pack, allDocs);
             window.GAS.log.d(`[SPELLS DEBUG] D&D 5e v3.x: after DT filtering ${dtFilteredDocs.length} documents from ${pack.collection}`);
-
-            const mapV3SpellDoc = (doc) => ({
-              _id: doc.id,
-              name: doc.name,
-              img: doc.img,
-              type: doc.type,
-              uuid: doc.uuid,
-              system: {
-                level: doc.system?.level || 0,
-                school: doc.system?.school || 'unknown',
-                preparation: { mode: 'prepared', prepared: false },
-                components: {},
-                description: { value: '' },
-                activation: {}
-              },
-              labels: {}
-            });
 
             let spells;
             if (spellListMembership?.hasLists) {
               const includeUnassigned = isCustomSpellListFilteringEnabled();
               spells = dtFilteredDocs
                 .filter((doc) => isSpellAllowedByListMembership(doc, spellListMembership, includeUnassigned))
-                .map(mapV3SpellDoc);
+                .map(mapSpellDocToAvailableSpell);
               window.GAS.log.d(
                 `[SPELLS DEBUG] D&D 5e v3.x journal-list filter: ${spells.length}/${dtFilteredDocs.length} spells for`,
                 characterClassName,
@@ -1421,7 +1635,7 @@ export async function loadAvailableSpells(characterClassName = null) {
               window.GAS.log.d('[SPELLS DEBUG] D&D 5e v3.x: no spell-list journals found; skipping class filtering');
               spells = dtFilteredDocs
                 .filter((doc) => doc.type === 'spell')
-                .map(mapV3SpellDoc);
+                .map(mapSpellDocToAvailableSpell);
             }
 
             allSpells.push(...spells);
@@ -1439,24 +1653,22 @@ export async function loadAvailableSpells(characterClassName = null) {
         // window.GAS.log.d('[SPELLS DEBUG] Using index-only approach (no class filtering)');
 
         // Get basic index with system properties (these ARE indexable)
-        const index = await pack.getIndex({ fields: ['system.level', 'system.school'] });
+        const index = await cachedPackIndex(pack, {
+          fields: [
+            'system.level',
+            'system.school',
+            'system.activation',
+            'system.components',
+            'system.properties'
+          ]
+        });
 
         // Convert index to array for processing
         const indexEntries = Array.from(index.values());
 
         const spells = indexEntries
           .filter(entry => entry.type === "spell")
-          .map(entry => ({
-            _id: entry._id,
-            name: entry.name,
-            img: entry.img,
-            type: entry.type,
-            uuid: entry.uuid,
-            system: {
-              level: entry.system?.level || 0,
-              school: entry.system?.school || 'unknown'
-            }
-          }));
+          .map(entry => mapSpellDocToAvailableSpell(entry));
 
         allSpells.push(...spells);
         // window.GAS.log.d(`[SPELLSDEBUG ] Loaded ${spells.length} spells (index only) from ${pack.collection}`);
@@ -1494,8 +1706,10 @@ export async function loadAvailableSpells(characterClassName = null) {
       return a.name.localeCompare(b.name);
     });
 
+    if (isCancelled()) return uniqueSpells;
+
     // Update the store with spells
-    availableSpells.set(uniqueSpells);
+    if (commit) availableSpells.set(uniqueSpells);
     window.GAS.log.d('[SPELLS] Final loaded spells:', uniqueSpells.length);
     window.GAS.log.d('[SPELLS DEBUG] FINAL RESULT: Set availableSpells store with', uniqueSpells.length, 'spells for class:', characterClassName);
     if (uniqueSpells.length === 0) {
@@ -1511,9 +1725,12 @@ export async function loadAvailableSpells(characterClassName = null) {
       }
     }
 
+    return uniqueSpells;
   } catch (error) {
     console.error("Error loading available spells:", error);
-    availableSpells.set([]);
+    if (outcome) outcome.failed = true;
+    if (commit && !isCancelled()) availableSpells.set([]);
+    return [];
   }
 }
 
@@ -1642,13 +1859,69 @@ export async function finalizeSpellSelection(actor) {
       return false;
     }
 
+    const sourceClassIdentifier = resolveSpellSourceClassIdentifier({
+      isLevelUp: get(isLevelUp),
+      levelUpClassObject: get(levelUpClassObject),
+      characterClass: get(characterClass)
+    });
+    const sourceClassProgression = (() => {
+      const levelUpClass = get(levelUpClassObject);
+      const charClass = get(characterClass);
+      const classDoc = (get(isLevelUp) && levelUpClass) ? levelUpClass : charClass;
+      return classDoc?.system?.spellcasting?.progression || null;
+    })();
+
     // Convert selected spells to items that can be added to the character
     const spellItems = Array.from(spells.values()).map(({ itemData }) => {
       const spellObject = typeof itemData.toObject === 'function'
         ? itemData.toObject()
         : foundry.utils.deepClone(itemData);
 
-      return prepareSpellItemData(spellObject);
+      // Strip document / ownership metadata that can carry stale references.
+      // Keep the compendium source so the sheet can show the source book and class tags.
+      const compendiumSource = spellObject._stats?.compendiumSource
+        || spellObject.flags?.dnd5e?.sourceId
+        || spellObject.flags?.core?.sourceId
+        || spellObject.uuid
+        || itemData?.uuid
+        || null;
+
+      delete spellObject._id;
+      delete spellObject.uuid;
+      delete spellObject.parent;
+      delete spellObject.pack;
+      delete spellObject.folder;
+      delete spellObject.sort;
+
+      if (compendiumSource) {
+        spellObject._stats = { compendiumSource };
+        spellObject.flags = spellObject.flags || {};
+        spellObject.flags.core = {
+          ...(spellObject.flags.core || {}),
+          sourceId: spellObject.flags.core?.sourceId || compendiumSource,
+        };
+      } else if (spellObject._stats && typeof spellObject._stats === 'object') {
+        delete spellObject._stats;
+      }
+
+      // aitool: origins go, effect ids stay (Bless, Guidance, Hold Person activities point at them).
+      prepareSpellEffects(spellObject);
+
+      // Tag spells with the class that granted them so multiclass prep/slots work.
+      if (sourceClassIdentifier) {
+        spellObject.system = spellObject.system || {};
+        spellObject.system.sourceClass = sourceClassIdentifier;
+
+        const spellLevel = Number(spellObject.system.level || 0);
+        if (sourceClassProgression === 'pact' && spellLevel > 0) {
+          // dnd5e 3.x reads preparation.mode; dnd5e 4+/5.x lists Pact Magic from system.method.
+          spellObject.system.preparation = spellObject.system.preparation || {};
+          spellObject.system.preparation.mode = 'pact';
+          spellObject.system.method = 'pact';
+        }
+      }
+
+      return spellObject;
     });
 
   window.GAS.log.d('[SPELLS][finalize] Creating', spellItems.length, 'spell items:', spellItems.map(s => s.name));
@@ -1684,24 +1957,31 @@ export async function finalizeSpellSelection(actor) {
     } catch {}
 
     for (const spellItem of spellItems) {
-      // Normalize lookup against different item shapes
+      // Normalize lookup against different item shapes.
+      // Same spell name with a different sourceClass is allowed for multiclass.
+      const incomingSource = String(spellItem?.system?.sourceClass || '').toLowerCase();
       let existingSpell = null;
       try {
+        const matchesDuplicate = (i) => {
+          if (!i || i.type !== 'spell' || i.name !== spellItem.name) return false;
+          const existingSource = String(i.system?.sourceClass || '').toLowerCase();
+          return existingSource === incomingSource;
+        };
         if (actorItems && typeof actorItems.find === 'function') {
-          existingSpell = actorItems.find(i => i.name === spellItem.name && i.type === "spell");
+          existingSpell = actorItems.find(matchesDuplicate);
         } else if (Array.isArray(actorItems)) {
-          existingSpell = actorItems.find(i => i.name === spellItem.name && i.type === "spell");
+          existingSpell = actorItems.find(matchesDuplicate);
         }
       } catch (e) {
         window.GAS.log.w('[SPELLS] Error while searching actor items for duplicates:', e);
       }
 
       if (existingSpell) {
-        window.GAS.log.d('[SPELLS][finalize] Found existing spell on actor, skipping:', spellItem.name);
+        window.GAS.log.d('[SPELLS][finalize] Found existing spell on actor for same sourceClass, skipping:', spellItem.name, incomingSource || '(none)');
         continue;
       }
 
-      window.GAS.log.d('[SPELLS][finalize] New spell, will create:', spellItem.name);
+      window.GAS.log.d('[SPELLS][finalize] New spell, will create:', spellItem.name, 'sourceClass:', incomingSource || '(none)');
       itemsToCreate.push(spellItem);
     }
 

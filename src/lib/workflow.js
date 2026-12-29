@@ -5,6 +5,7 @@
 import { get } from "svelte/store";
 import { MODULE_ID } from "~/src/helpers/constants";
 import { equipStartingArmor } from "~/src/helpers/equipStartingArmor";
+import { claimAsPlayerCharacter } from "~/src/helpers/claimCharacter";
 import { getWorkflowFSM, workflowFSMContext, WORKFLOW_EVENTS } from "~/src/helpers/WorkflowStateMachine";
 import { getLevelUpFSM, levelUpFSMContext, LEVELUP_EVENTS } from '~/src/helpers/LevelUpStateMachine';
 import {
@@ -14,8 +15,6 @@ import {
   dropItemOnCharacter,
   safeGetSetting
 } from "~/src/helpers/Utility";
-import { savePendingCreation } from "~/src/helpers/CharacterResume";
-import { claimAsPlayerCharacter } from "~/src/helpers/claimCharacter";
 import { destroyAdvancementManagers } from "~/src/helpers/AdvancementManager";
 import { goldRoll } from '../stores/storeDefinitions';
 import { totalGoldFromChoices } from '../stores/goldChoices';
@@ -23,6 +22,17 @@ import { tabs, activeTab, readOnlyTabs } from '../stores/index.js';
 import { finalizeSpellSelection } from '../stores/spellSelection.js';
 import { spellProgress } from '../stores/spellSelection.js';
 import { selectedSpells } from '../stores/spellSelection.js';
+import {
+  finalizeSpellItemChoiceGrants,
+  spellItemChoiceGrantProgress
+} from '../stores/spellItemChoiceGrants.js';
+import { hasPendingSpellItemChoiceGrants } from '../helpers/spellItemChoiceGrants.js';
+import {
+  markActorStudioCreationStarted,
+  persistCreationSelections,
+  resolveWorldActor,
+  shouldQueueOriginDrop,
+} from '../helpers/incompleteActor.js';
 
 /**
  * Handles creating container contents for a container item
@@ -92,41 +102,28 @@ export async function createActorInGameAndEmbedItems({
     activeTab
   } = stores;
 
-  // Create Actor
-  const createdActor = await Actor.create(get(actor).toObject());
+  const sourceActor = get(actor);
+  const existingWorldActor = resolveWorldActor(get(actorInGame)) || resolveWorldActor(sourceActor);
+
+  // Resume / unfinished sheets: reuse the existing actor. Never wipe items.
+  let createdActor;
+  if (existingWorldActor) {
+    createdActor = existingWorldActor;
+    const nextName = sourceActor?.name;
+    if (nextName && nextName !== createdActor.name && typeof createdActor.update === 'function') {
+      await createdActor.update({ name: nextName });
+    }
+  } else {
+    createdActor = await Actor.create(sourceActor.toObject());
+  }
   actorInGame.set(createdActor);
+  await markActorStudioCreationStarted(createdActor);
 
   // Fork: a player without a character gets this one (never overrides one that is set)
   await claimAsPlayerCharacter(createdActor);
-
+  
   // Set the actor in the workflow FSM context
   workflowFSMContext.actor = createdActor;
-
-  // Remember the picks on the actor so an interrupted build can be resumed (cleared when the queue ends)
-  await savePendingCreation(createdActor, stores);
-
-  queueCreationItems({ createdActor, stores, dropItemRegistry });
-  return createdActor;
-}
-
-/**
- * Queues the species, background, class and subclass picks for the advancement flow.
- * @param {Object} params
- * @param {Object} params.createdActor - The actor in the world
- * @param {Object} params.stores - Store references
- * @param {Object} params.dropItemRegistry - Drop item registry for queuing items
- * @param {Set<string>} [params.skipIds] - Queue ids to leave out (items already on the actor when resuming)
- */
-export function queueCreationItems({ createdActor, stores, dropItemRegistry, skipIds = new Set() }) {
-  const {
-    race,
-    subRace,
-    background,
-    characterClass,
-    characterSubClass,
-    isLevelUp,
-    preAdvancementSelections
-  } = stores;
 
   const $race = get(race);
   const $subRace = get(subRace);
@@ -136,8 +133,15 @@ export function queueCreationItems({ createdActor, stores, dropItemRegistry, ski
   const $isLevelUp = get(isLevelUp);
   const $preAdvancementSelections = get(preAdvancementSelections);
 
+  await persistCreationSelections(createdActor, {
+    race: $race,
+    background: $background,
+    class: $characterClass,
+    subclass: $characterSubClass,
+  });
+
   // Add race
-  if ($race && !$isLevelUp && !skipIds.has("race")) {
+  if ($race && !$isLevelUp && shouldQueueOriginDrop(createdActor, "race")) {
     dropItemRegistry.add({
       actor: createdActor,
       id: "race",
@@ -153,7 +157,7 @@ export function queueCreationItems({ createdActor, stores, dropItemRegistry, ski
   }
   
   // Add subrace
-  if ($subRace && !$isLevelUp && !skipIds.has("subRace")) {
+  if ($subRace && !$isLevelUp && shouldQueueOriginDrop(createdActor, "subRace")) {
     dropItemRegistry.add({
       actor: createdActor,
       id: "subRace",
@@ -169,7 +173,7 @@ export function queueCreationItems({ createdActor, stores, dropItemRegistry, ski
   }
   
   // Add background
-  if ($background && !$isLevelUp && !skipIds.has("background")) {
+  if ($background && !$isLevelUp && shouldQueueOriginDrop(createdActor, "background")) {
     dropItemRegistry.add({
       actor: createdActor,
       id: "background",
@@ -185,7 +189,7 @@ export function queueCreationItems({ createdActor, stores, dropItemRegistry, ski
   }
 
   // Add character class
-  if ($characterClass && !skipIds.has("characterClass")) {
+  if ($characterClass && shouldQueueOriginDrop(createdActor, "characterClass")) {
     dropItemRegistry.add({
       actor: createdActor,
       id: "characterClass",
@@ -202,7 +206,7 @@ export function queueCreationItems({ createdActor, stores, dropItemRegistry, ski
   }
 
   // Add character subclass
-  if ($characterSubClass && !skipIds.has("characterSubClass")) {
+  if ($characterSubClass && shouldQueueOriginDrop(createdActor, "characterSubClass")) {
     dropItemRegistry.add({
       actor: createdActor,
       id: "characterSubClass",
@@ -790,6 +794,7 @@ export async function handleFinalizeSpells({
   const $actorInGame = get(actorInGame);
   const $isLevelUp = get(isLevelUp);
   const progress = get(spellProgress);
+  const grantProgress = get(spellItemChoiceGrantProgress);
 
   // Prevent multiple clicks
   if (setProcessing) {
@@ -804,10 +809,19 @@ export async function handleFinalizeSpells({
 
   try {
     // Guard: if selection isn't complete, do not advance or error the FSM
-    if (!progress?.isComplete) {
+    if (!progress?.isComplete || grantProgress?.isComplete === false) {
       ui.notifications.warn("Please complete your spell selection before finalizing");
       if (setProcessing) setProcessing(false);
       return;
+    }
+
+    if (grantProgress?.hasGrants) {
+      const grantResult = await finalizeSpellItemChoiceGrants($actorInGame);
+      if (grantResult?.incomplete || grantResult?.failed > 0) {
+        ui.notifications.warn("Please complete feature spell selections before finalizing");
+        if (setProcessing) setProcessing(false);
+        return;
+      }
     }
 
     // If no updates are needed (e.g., level-up gained no new spells), just complete the workflow
@@ -993,7 +1007,8 @@ export async function handleAdvancementCompletion(context) {
   }
 
   const spellcaster = isSpellcaster(actor);
-  console.log('[GAS][handleAdvancementCompletion] enableEquipment:', enableEquipment, 'enableShop:', enableShop, 'enableSpells:', enableSpells, 'isSpellcaster:', spellcaster, 'actor:', actor?.name, actor);
+  const hasFeatureSpellGrants = enableSpells && hasPendingSpellItemChoiceGrants(actor);
+  console.log('[GAS][handleAdvancementCompletion] enableEquipment:', enableEquipment, 'enableShop:', enableShop, 'enableSpells:', enableSpells, 'isSpellcaster:', spellcaster, 'hasFeatureSpellGrants:', hasFeatureSpellGrants, 'actor:', actor?.name, actor);
 
   if (!enableEquipment && !enableShop && !enableSpells) {
     console.log('[GAS][handleAdvancementCompletion] All features disabled, returning completed');
@@ -1007,8 +1022,8 @@ export async function handleAdvancementCompletion(context) {
     console.log('[GAS][handleAdvancementCompletion] Shop enabled, returning shopping');
     return 'shopping';
   }
-  if (enableSpells && spellcaster) {
-    console.log('[GAS][handleAdvancementCompletion] Spells enabled and actor is spellcaster, returning selecting_spells');
+  if (enableSpells && (spellcaster || hasFeatureSpellGrants)) {
+    console.log('[GAS][handleAdvancementCompletion] Spells enabled and actor needs spell tab, returning selecting_spells');
     return 'selecting_spells';
   }
   console.log('[GAS][handleAdvancementCompletion] Fallback, returning completed');

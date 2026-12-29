@@ -1,26 +1,17 @@
 /**
- * Prepare a compendium spell's data for adding to a character (fork).
+ * Embedded effects of a compendium spell that is being added to a character (fork).
  *
- * Document and ownership metadata that can carry stale references is removed. Embedded effect ids are kept on
- * purpose: a spell's activities list the effects they apply by id (Bless, Guidance, Hold Person), so a new id
- * leaves the chat card with nothing to apply.
+ * The origin points at the compendium and is removed. The effect ids are kept on purpose: a spell's
+ * activities list the effects they apply by id (Bless, Guidance, Hold Person), so without the id the
+ * chat card has nothing to apply. Upstream (up to 2.15.1) deletes them.
  */
-export function prepareSpellItemData(data) {
-  delete data._id;
-  delete data.uuid;
-  delete data.parent;
-  delete data.pack;
-  delete data.folder;
-  delete data.sort;
-  delete data._stats;
-
-  if (Array.isArray(data.effects)) {
+export function prepareSpellEffects(data) {
+  if (Array.isArray(data?.effects)) {
     data.effects = data.effects.map((effect) => {
       const copy = { ...effect };
       delete copy.origin;
       return copy;
     });
   }
-
   return data;
 }

@@ -1,9 +1,16 @@
 # Actor Studio - GM Guide
 
-This guide provides information for Gamemasters (GMs) on setting up and managing the Actor Studio module.
+This guide is for Gamemasters setting up and managing Actor Studio.
 
 ## Sections
 
--   **[Installation](installation.md):** How to install the Actor Studio module in Foundry VTT.
--   **[Configuration](configuration.md):** How to configure module settings, focusing on selecting the correct compendiums for character options.
--   **[Player Permissions](player_permissions.md):** How to grant players the necessary permissions to use Actor Studio for character creation.
+- **[Installation](installation.md):** Install and enable the module.
+- **[Configuration](configuration.md):** Compendium sources, ability scores, equipment, spells, progression, access control, UI, diagnostics.
+- **[Player Permissions](player_permissions.md):** Foundry permissions and Actor Studio access-control settings.
+- **[Custom content](custom-content.md):** Homebrew spell lists, Spells Known, subclass level, custom backgrounds.
+- **[Macros and hooks](macros.md):** Open Actor Studio from macros and react when creation finishes.
+
+## Related
+
+- **[TCR / Cracked Realms](../tcr/README.md):** Donation Tracker folders, TCR spell-class flags, and TCR packs.
+- **[Player Guide](../player/README.md):** What players see after setup.

@@ -52,6 +52,7 @@ export function createCharacterPermutationTestHelpers(context, classConfig = {})
   let originalEnableLevelUp = true;
   let originalMilestoneLeveling = false;
   let originalForceTakeAverageHitPoints = false;
+  let originalHitPointAdvancementMode = 'allow';
   let classActorId = null;
   let classActor = null;
   const testActorName = `Quench ${classConfig.displayName} Automation ${Date.now()}`;
@@ -101,7 +102,8 @@ export function createCharacterPermutationTestHelpers(context, classConfig = {})
   const inferSpellcastingProgression = (identifier) => {
     const normalized = String(identifier || '').toLowerCase();
     if (['bard', 'cleric', 'druid', 'sorcerer', 'wizard'].includes(normalized)) return 'full';
-    if (['paladin', 'ranger', 'artificer'].includes(normalized)) return 'half';
+    if (['paladin', 'ranger'].includes(normalized)) return 'half';
+    if (normalized === 'artificer') return 'artificer';
     if (['eldritchknight', 'arcanetrickster', 'trickster'].includes(normalized)) return 'third';
     if (normalized === 'warlock') return 'pact';
     return 'none';
@@ -119,6 +121,8 @@ export function createCharacterPermutationTestHelpers(context, classConfig = {})
         return Math.max(0, Math.min(5, is2024Rules
           ? Math.ceil(numericLevel / 4)
           : Math.ceil((numericLevel - 1) / 4)));
+      case 'artificer':
+        return Math.max(0, Math.min(5, Math.ceil(numericLevel / 4)));
       case 'third':
         return Math.max(0, Math.min(4, Math.ceil((numericLevel - 2) / 6)));
       case 'pact':
@@ -910,9 +914,11 @@ export function createCharacterPermutationTestHelpers(context, classConfig = {})
     originalEnableLevelUp = safeGetSetting(MODULE_ID, 'enableLevelUp', true);
     originalMilestoneLeveling = safeGetSetting(MODULE_ID, 'milestoneLeveling', false);
     originalForceTakeAverageHitPoints = safeGetSetting(MODULE_ID, 'forceTakeAverageHitPoints', false);
+    originalHitPointAdvancementMode = safeGetSetting(MODULE_ID, 'hitPointAdvancementMode', 'allow');
 
     await game.settings.set(MODULE_ID, 'enableLevelUp', true);
     await game.settings.set(MODULE_ID, 'milestoneLeveling', true);
+    await game.settings.set(MODULE_ID, 'hitPointAdvancementMode', 'average');
     await game.settings.set(MODULE_ID, 'forceTakeAverageHitPoints', true);
   };
 
@@ -932,6 +938,7 @@ export function createCharacterPermutationTestHelpers(context, classConfig = {})
     } finally {
       await game.settings.set(MODULE_ID, 'enableLevelUp', originalEnableLevelUp);
       await game.settings.set(MODULE_ID, 'milestoneLeveling', originalMilestoneLeveling);
+      await game.settings.set(MODULE_ID, 'hitPointAdvancementMode', originalHitPointAdvancementMode);
       await game.settings.set(MODULE_ID, 'forceTakeAverageHitPoints', originalForceTakeAverageHitPoints);
       for (const [key, value] of Object.entries(savedDebugState)) window.GAS[key] = value;
     }
@@ -1015,6 +1022,7 @@ export function createCharacterPermutationTestHelpers(context, classConfig = {})
     assert.ok(actor, `Existing created ${classIdentifier} actor should be available for level-up tests`);
 
     await game.settings.set(MODULE_ID, 'milestoneLeveling', true);
+    await game.settings.set(MODULE_ID, 'hitPointAdvancementMode', 'average');
     await game.settings.set(MODULE_ID, 'forceTakeAverageHitPoints', true);
     window.GAS.quenchAutomation = { enabled: true, allowLegacyRootValues: false, advancements: { enabled: true }, selections: {} };
 
@@ -1233,6 +1241,7 @@ export function createCharacterPermutationTestHelpers(context, classConfig = {})
     };
 
     await game.settings.set(MODULE_ID, 'milestoneLeveling', true);
+    await game.settings.set(MODULE_ID, 'hitPointAdvancementMode', 'average');
     await game.settings.set(MODULE_ID, 'forceTakeAverageHitPoints', true);
     await game.settings.set(MODULE_ID, 'enableEquipmentSelection', false);
     await game.settings.set(MODULE_ID, 'enableEquipmentPurchase', false);

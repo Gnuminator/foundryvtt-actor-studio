@@ -31,9 +31,13 @@
   onMount(() => {
     // window.GAS.log.d("Advancements tab mounted");
     Hooks.call("gas.captureAdvancement", true);
-    
-    // Set read-only state for other tabs
-    readOnlyTabs.set(getCoreCreationReadOnlyTabs(true));
+
+    // Freeze prior tabs: creation cores, or Level Up class/level selection.
+    if ($isLevelUp) {
+      readOnlyTabs.set(['level-up']);
+    } else {
+      readOnlyTabs.set(getCoreCreationReadOnlyTabs(true));
+    }
   });
 </script>
 
@@ -63,6 +67,47 @@
 :global(.gas-advancements)
   display: inline
   text-align: left
+
+:global(.gas-advancements .gas-advancement-guardrail-blocked),
+:global(.gas-advancements button.gas-advancement-guardrail-blocked)
+  color: #c23b3b !important
+  text-decoration: line-through !important
+  cursor: not-allowed !important
+  opacity: 0.85
+
+@keyframes gas-auto-skip-pulse
+  0%
+    transform: scale(1)
+    filter: brightness(1)
+  35%
+    transform: scale(1.08)
+    filter: brightness(1.35)
+  100%
+    transform: scale(1)
+    filter: brightness(1)
+
+:global(.gas-advancements button.gas-auto-skip-flash),
+:global(.gas-advancements .gas-auto-skip-flash)
+  animation: gas-auto-skip-pulse var(--gas-auto-skip-flash-ms, 450ms) ease-out
+  outline: 2px solid var(--color-warm-2, #c9a227)
+  outline-offset: 2px
+  z-index: 2
+
+@keyframes gas-complete-gold-glow
+  0%, 100%
+    box-shadow: 0 0 0.25rem 0 rgba(181, 158, 84, 0.35), 0 0 0.6rem 0 rgba(181, 158, 84, 0.2)
+    filter: brightness(1)
+  50%
+    box-shadow: 0 0 0.75rem 0.15rem rgba(181, 158, 84, 0.85), 0 0 1.35rem 0.25rem rgba(201, 162, 39, 0.55)
+    filter: brightness(1.15)
+
+:global(.gas-advancements button[data-action="complete"]),
+:global(.gas-advancements [data-action="complete"])
+  animation: gas-complete-gold-glow 1.6s ease-in-out infinite
+  outline: 1px solid var(--dnd5e-color-gold, #b59e54)
+  outline-offset: 2px
+  z-index: 2
+  border-color: var(--dnd5e-color-gold, #b59e54)
   
 :global(.gas-advancements nav)
   display: flex
@@ -321,6 +366,43 @@
 :global(.gas-advancements form[data-type="ItemChoice"] .drop-target input[type="checkbox"])
   text-align: right
   margin-right: 0.5rem
+
+// #306: spell ItemChoice picks move to Spells tab when enableSpellSelection is on
+// (creation and Level Up). Keep ability select; empty "No Replacement" uses
+// gas-item-choice-no-replace-targets below.
+:global(.gas-advancements form.gas-spell-choice-delegated .items-section),
+:global(.gas-advancements form.gas-spell-choice-delegated .pill-lg[data-action="browse"]),
+:global(.gas-advancements form.gas-spell-choice-delegated [data-action="browse"]),
+:global(.gas-advancements form.gas-spell-choice-delegated [data-action="delete"]),
+:global(.gas-advancements form.gas-spell-choice-delegated [data-action="deleteItem"]),
+:global(.gas-advancements form.gas-spell-choice-delegated .drop-target),
+:global(.gas-advancements form.gas-spell-choice-delegated ul.icon-list)
+  display: none !important
+
+:global(.gas-advancements form.gas-spell-choice-delegated .gas-spell-choice-delegated-notice)
+  margin: 0.75rem 0
+  opacity: 0.9
+  font-style: italic
+
+// Lone "No Replacement" with no usable prior-item radios (first pick, or #306).
+:global(.gas-advancements form.gas-item-choice-no-replace-targets .form-group:has(input[name="replace"])),
+:global(.gas-advancements form.gas-item-choice-no-replace-targets .item-name:has(input[name="replace"][value=""])),
+:global(.gas-advancements form.gas-item-choice-no-replace-targets fieldset:has(input[name="replace"]):not(:has([name="ability"])))
+  display: none !important
+
+// #219: subclass pick moves to Class / Level Up when already selected there.
+// Hide browse/delete controls for both ApplicationV1 (5.x) and ApplicationV2 (6.x) SubclassFlow.
+:global(.gas-advancements form.gas-subclass-delegated .pill-lg),
+:global(.gas-advancements form.gas-subclass-delegated [data-action="browse"]),
+:global(.gas-advancements form.gas-subclass-delegated [data-action="delete"]),
+:global(.gas-advancements form.gas-subclass-delegated [data-action="deleteItem"]),
+:global(.gas-advancements form.gas-subclass-delegated .drop-target)
+  display: none !important
+
+:global(.gas-advancements form.gas-subclass-delegated .gas-subclass-delegated-notice)
+  margin: 0.75rem 0
+  opacity: 0.9
+  font-style: italic
 
 :global(.gas-advancements form[data-type="AbilityScoreImprovement"] .ability-scores li)
   display: grid

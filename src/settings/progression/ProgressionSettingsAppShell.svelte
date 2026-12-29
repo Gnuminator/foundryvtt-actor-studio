@@ -55,12 +55,13 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
 
         .setting-item
           label
-            input(
-              type="checkbox"
-              bind:checked="{forceTakeAverageHitPoints}"
-            )
-            span {game.i18n.localize('GAS.Setting.forceTakeAverageHitPoints.Name')}
-          p.hint {game.i18n.localize('GAS.Setting.forceTakeAverageHitPoints.Hint')}
+            span {game.i18n.localize('GAS.Setting.hitPointAdvancementMode.Name')}
+            select(bind:value="{hitPointAdvancementMode}")
+              option(value="allow") {game.i18n.localize('GAS.Setting.hitPointAdvancementMode.Choices.allow')}
+              option(value="average") {game.i18n.localize('GAS.Setting.hitPointAdvancementMode.Choices.average')}
+              option(value="roll") {game.i18n.localize('GAS.Setting.hitPointAdvancementMode.Choices.roll')}
+              option(value="rollAuto") {game.i18n.localize('GAS.Setting.hitPointAdvancementMode.Choices.rollAuto')}
+          p.hint {game.i18n.localize('GAS.Setting.hitPointAdvancementMode.Hint')}
 
         .setting-item
           label
@@ -91,6 +92,28 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
             )
             span {game.i18n.localize('GAS.Setting.autoSkipNonChoiceAdvancements.Name')}
           p.hint {game.i18n.localize('GAS.Setting.autoSkipNonChoiceAdvancements.Hint')}
+
+        .setting-item
+          label
+            span {game.i18n.localize('GAS.Setting.autoSkipNextButtonFlashMs.Name')}
+            input(
+              type="number"
+              bind:value="{autoSkipNextButtonFlashMs}"
+              min="0"
+              max="2000"
+              step="50"
+              class="threshold-input"
+            )
+          p.hint {game.i18n.localize('GAS.Setting.autoSkipNextButtonFlashMs.Hint')}
+
+        .setting-item
+          label
+            input(
+              type="checkbox"
+              bind:checked="{playerAdvancementSelectionGuardrails}"
+            )
+            span {game.i18n.localize('GAS.Setting.playerAdvancementSelectionGuardrails.Name')}
+          p.hint {game.i18n.localize('GAS.Setting.playerAdvancementSelectionGuardrails.Hint')}
 
         .setting-item
           label
@@ -128,6 +151,11 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
     DEFAULT_CHARACTER_CREATION_TAB_ORDER,
     normalizeCharacterCreationTabOrder,
   } from '~/src/helpers/characterCreationTabOrder';
+  import {
+    getHitPointAdvancementMode,
+    setHitPointAdvancementMode,
+  } from '~/src/helpers/hitPointAdvancementMode';
+  import { withSettingsReloadBatch } from '../confirmationHelpers';
 
   export let elementRoot;
 
@@ -154,7 +182,9 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
   let forceDnd5eLevelUpAutomation = safeGetSetting(MODULE_ID, 'forceDnd5eLevelUpAutomation', true);
   let disableAdvancementCapture = safeGetSetting(MODULE_ID, 'disableAdvancementCapture', false);
   let autoSkipNonChoiceAdvancements = safeGetSetting(MODULE_ID, 'autoSkipNonChoiceAdvancements', false);
-  let forceTakeAverageHitPoints = safeGetSetting(MODULE_ID, 'forceTakeAverageHitPoints', false);
+  let autoSkipNextButtonFlashMs = safeGetSetting(MODULE_ID, 'autoSkipNextButtonFlashMs', 450);
+  let playerAdvancementSelectionGuardrails = safeGetSetting(MODULE_ID, 'playerAdvancementSelectionGuardrails', false);
+  let hitPointAdvancementMode = getHitPointAdvancementMode();
   let advancementCaptureTimerThreshold = safeGetSetting(MODULE_ID, 'advancementCaptureTimerThreshold', 300);
   let enableCustomFeatSelector = safeGetSetting(MODULE_ID, 'enableCustomFeatSelector', false);
   let characterCreationTabOrder = normalizeCharacterCreationTabOrder(
@@ -191,15 +221,19 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
   async function saveSettings() {
     try {
       const normalizedTabOrder = normalizeCharacterCreationTabOrder(characterCreationTabOrder);
-      await game.settings.set(MODULE_ID, 'enableLevelUp', enableLevelUp);
-      await game.settings.set(MODULE_ID, 'milestoneLeveling', milestoneLeveling);
-      await game.settings.set(MODULE_ID, 'forceDnd5eLevelUpAutomation', forceDnd5eLevelUpAutomation);
-      await game.settings.set(MODULE_ID, 'disableAdvancementCapture', disableAdvancementCapture);
-      await game.settings.set(MODULE_ID, 'autoSkipNonChoiceAdvancements', autoSkipNonChoiceAdvancements);
-      await game.settings.set(MODULE_ID, 'forceTakeAverageHitPoints', forceTakeAverageHitPoints);
-      await game.settings.set(MODULE_ID, 'advancementCaptureTimerThreshold', advancementCaptureTimerThreshold);
-      await game.settings.set(MODULE_ID, 'enableCustomFeatSelector', enableCustomFeatSelector);
-      await game.settings.set(MODULE_ID, 'characterCreationTabOrder', normalizedTabOrder);
+      await withSettingsReloadBatch(async () => {
+        await game.settings.set(MODULE_ID, 'enableLevelUp', enableLevelUp);
+        await game.settings.set(MODULE_ID, 'milestoneLeveling', milestoneLeveling);
+        await game.settings.set(MODULE_ID, 'forceDnd5eLevelUpAutomation', forceDnd5eLevelUpAutomation);
+        await game.settings.set(MODULE_ID, 'disableAdvancementCapture', disableAdvancementCapture);
+        await game.settings.set(MODULE_ID, 'autoSkipNonChoiceAdvancements', autoSkipNonChoiceAdvancements);
+        await game.settings.set(MODULE_ID, 'autoSkipNextButtonFlashMs', autoSkipNextButtonFlashMs);
+        await game.settings.set(MODULE_ID, 'playerAdvancementSelectionGuardrails', playerAdvancementSelectionGuardrails);
+        await setHitPointAdvancementMode(hitPointAdvancementMode);
+        await game.settings.set(MODULE_ID, 'advancementCaptureTimerThreshold', advancementCaptureTimerThreshold);
+        await game.settings.set(MODULE_ID, 'enableCustomFeatSelector', enableCustomFeatSelector);
+        await game.settings.set(MODULE_ID, 'characterCreationTabOrder', normalizedTabOrder);
+      });
 
       refreshOpenActorSheets();
       ui.notifications.info('Progression settings saved successfully');
@@ -272,8 +306,9 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
           margin-bottom: 0.25rem
           color: white
 
-          input[type="number"]
-            max-width: 120px
+          input[type="number"],
+          select
+            max-width: 240px
             padding: 0.25rem 0.5rem
             border: 1px solid #666
             border-radius: 3px

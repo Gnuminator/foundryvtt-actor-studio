@@ -5,16 +5,34 @@
   import { MODULE_ID } from '~/src/helpers/constants';
   import { localize as t, enrichHTML } from "~/src/helpers/Utility";
   import { getContext, onDestroy, onMount, tick } from "svelte";
-  import { availableSpells, selectedSpells, maxSpellLevel, 
+  import {
+    availableSpells, selectedSpells, maxSpellLevel,
     initializeSpellSelection, loadAvailableSpells, addSpell, removeSpell,
     spellLimits, currentSpellCounts
   } from '~/src/stores/spellSelection';
-  import { determineSpellListClass } from '~/src/helpers/LevelUpStateMachine';
+  import {
+    pendingSpellItemChoiceGrants,
+    refreshPendingSpellItemChoiceGrants
+  } from '~/src/stores/spellItemChoiceGrants';
+  import { actorInGame } from '~/src/stores/storeDefinitions';
+  import {
+    determineSpellListClass,
+    resolveSpellListClassForSelection,
+    resolveSpellSourceClassIdentifier
+  } from '~/src/helpers/LevelUpStateMachine';
   import SpellCounterGrid from '~/src/components/atoms/dnd5e/SpellCounterGrid.svelte';
   import SelectedSpellsPanel from '~/src/components/molecules/dnd5e/Spells/SelectedSpellsPanel.svelte';
   import AvailableSpellsPanel from '~/src/components/molecules/dnd5e/Spells/AvailableSpellsPanel.svelte';
-  
+  import SpellItemChoiceGrantsPanel from '~/src/components/molecules/dnd5e/Spells/SpellItemChoiceGrantsPanel.svelte';
+  import {
+    getSpellActivationDisplay,
+    getSpellComponentsDisplay
+  } from '~/src/helpers/spellLoading';
+  import { resolveMaxSpellLevelForClassSelection } from '~/src/helpers/spellProgression';
   const actor = getContext("#doc");
+
+  // Prefer the in-game actor (post-advancement) over #doc, which can lag during creation.
+  $: spellActor = $actorInGame || $actor;
   
   let loading = true;
   let keywordFilter = '';
@@ -24,13 +42,14 @@
   let cleanup;
   let lastAutoSelectSignature = '';
   let autoSelectInProgress = false;
+  let actorSpells = [];
 
   $: isDisabled = $readOnlyTabs.includes('spells');
   $: actorObject = $actor.toObject();
 
-  // Get character class name for spell filtering and limits
-  // CRITICAL: During level-up, first check if the character has subclass spellcasting (e.g., Eldritch Knight)
-  // Only use levelUpClassObject if it actually grants spellcasting
+  // Get character class name for spell filtering and limits.
+  // During level-up/multiclass, prefer the class being leveled when it grants
+  // spellcasting; only fall back to actor-derived lists for subclass casters (EK/AT).
   $: characterClassName = (() => {
     const resolveCustomSpellListIdsFromClassStore = () => {
       try {
@@ -48,21 +67,15 @@
       }
     };
 
-    if ($isLevelUp && $actor) {
-      // First, try to determine spell list from subclass/features
-      const spellListFromActor = determineSpellListClass($actor);
-      if (spellListFromActor && (typeof spellListFromActor === 'string' || Array.isArray(spellListFromActor))) {
-        window.GAS?.log?.d?.('[SPELLS] Using spell list from subclass/features:', spellListFromActor);
-        return spellListFromActor;
-      }
-      
-      // If levelUpClassObject has spellcasting, use it
-      if ($levelUpClassObject) {
-        const levelUpProgress = $levelUpClassObject.system?.spellcasting?.progression;
-        if (levelUpProgress && levelUpProgress !== 'none') {
-          window.GAS?.log?.d?.('[SPELLS] Using spell list from levelUpClassObject:', $levelUpClassObject.system?.identifier || $levelUpClassObject.name);
-          return $levelUpClassObject.system?.identifier || $levelUpClassObject.name;
-        }
+    if ($isLevelUp) {
+      const fromLevelUp = resolveSpellListClassForSelection({
+        actor: $actor,
+        isLevelUp: true,
+        levelUpClassObject: $levelUpClassObject
+      });
+      if (fromLevelUp && (typeof fromLevelUp === 'string' || Array.isArray(fromLevelUp))) {
+        window.GAS?.log?.d?.('[SPELLS] Using spell list for level-up selection:', fromLevelUp);
+        return fromLevelUp;
       }
     }
     
@@ -72,12 +85,19 @@
       return classStoreSpellLists;
     }
 
-    // Fallback: use actor-derived spell list, then class system identifier, then display name.
+    // Fallback: actor-derived spell list, then class identifier/name.
+    // Never default to a real class (e.g. bard) — that falsely loads/warns on fighters.
     return determineSpellListClass($actor)
       || $characterClass?.system?.identifier
       || $characterClass?.name
-      || 'bard';
+      || null;
   })();
+
+  $: sourceClassIdentifier = resolveSpellSourceClassIdentifier({
+    isLevelUp: $isLevelUp,
+    levelUpClassObject: $levelUpClassObject,
+    characterClass: $characterClass
+  });
 
   // Display label for UI headings/notices. Keep this as the class name while
   // internal filtering uses identifiers.
@@ -98,14 +118,11 @@
     actorName: $actor?.name
   });
   
-  // Debug the character class name calculation and reload spells when it changes
+  // Debug the character class name calculation. Spell reloads are keyed off
+  // characterClassName in the grant/class load path so stale lists cannot win a race.
   $: {
     try {
       window.GAS.log.d('[SPELLS] characterClassName updated:', characterClassName, 'actor:', $actor?.name);
-      // Reload spells when character class name changes (for level-up scenarios)
-      if (characterClassName && $isLevelUp) {
-        loadAvailableSpells(characterClassName);
-      }
     } catch (error) {
       window.GAS.log.e('[SPELLS] Error in characterClassName reactive statement:', error);
     }
@@ -168,28 +185,54 @@
     return mergedSelections;
   }
   
-  function getAutoSelectedSpells() {
-    const spells = $availableSpells || [];
-    if (!hasAllSpellsAccess) return [];
+  $: actorSpells = $actor.items.filter(item => item.type === 'spell');
 
-    const knownSpellNames = new Set((actorSpells || []).map(item => String(item?.name || '').toLowerCase()));
+  function isSpellKnownForSourceClass(
+    spellName,
+    sourceClass = sourceClassIdentifier,
+    knownActorSpells = actorSpells
+  ) {
+    const name = String(spellName || '');
+    if (!name) return false;
+    const source = String(sourceClass || '').toLowerCase();
+    return (knownActorSpells || []).some((item) => {
+      if (item?.name !== name) return false;
+      const itemSource = String(item?.system?.sourceClass || '').toLowerCase();
+      // Match same sourceClass. Unscoped existing spells only block when we also
+      // have no source class (single-class / legacy).
+      return itemSource === source;
+    });
+  }
 
-    const rawMatches = ($isLevelUp && oldMaxSpellLevel > 0)
-      ? spells.filter(spell => {
+  function getAutoSelectedSpells(
+    spells,
+    {
+      allAccess,
+      levelUp,
+      previousMaxSpellLevel,
+      currentMaxSpellLevel,
+      knownActorSpells,
+      sourceClass
+    } = {}
+  ) {
+    const spellPool = Array.isArray(spells) ? spells : [];
+    if (!allAccess) return [];
+
+    const rawMatches = (levelUp && previousMaxSpellLevel > 0)
+      ? spellPool.filter(spell => {
         const spellLevel = spell.system?.level || 0;
-        return spellLevel > oldMaxSpellLevel && spellLevel <= levelUpAwareMaxSpellLevel;
+        return spellLevel > previousMaxSpellLevel && spellLevel <= currentMaxSpellLevel;
       })
-      : spells.filter(spell => {
+      : spellPool.filter(spell => {
         const spellLevel = spell.system?.level || 0;
-        return spellLevel > 0 && spellLevel <= levelUpAwareMaxSpellLevel;
+        return spellLevel > 0 && spellLevel <= currentMaxSpellLevel;
       });
 
     const uniqueByKey = new Map();
     for (const spell of rawMatches) {
       const key = getSpellSelectionKey(spell);
       if (!key) continue;
-      const nameLower = String(spell?.name || '').toLowerCase();
-      if (knownSpellNames.has(nameLower)) continue;
+      if (isSpellKnownForSourceClass(spell?.name, sourceClass, knownActorSpells)) continue;
       if (!uniqueByKey.has(key)) {
         uniqueByKey.set(key, spell);
       }
@@ -198,10 +241,21 @@
     return Array.from(uniqueByKey.values());
   }
 
+  // Pass $availableSpells and the other pool inputs here so Svelte recomputes the
+  // all-spells counter when the loaded class list changes (issue #334).
+  $: autoGrantedSpells = getAutoSelectedSpells($availableSpells, {
+    allAccess: hasAllSpellsAccess,
+    levelUp: $isLevelUp,
+    previousMaxSpellLevel: oldMaxSpellLevel,
+    currentMaxSpellLevel: levelUpAwareMaxSpellLevel,
+    knownActorSpells: actorSpells,
+    sourceClass: sourceClassIdentifier
+  });
+
   // For classes with "all spells" access (e.g. Cleric), derive a concrete spell count
   // matching what auto-populate will add, so the UI can show real numbers instead of "All" / 0.
   $: autoPopulateEligibleSpellCount = hasAllSpellsAccess
-    ? getAutoSelectedSpells().length
+    ? autoGrantedSpells.length
     : $spellLimits.spells;
 
   $: displaySpellLimit = hasAllSpellsAccess
@@ -209,17 +263,19 @@
     : $spellLimits.spells;
 
   // Check if this is a level-up with no new auto-selected spells and no cantrip updates.
+  // Feature/feat ItemChoice grants (#176) still need the Spells tab when present.
   $: isLevelUpWithNoSpellUpdates = $isLevelUp
     && hasAllSpellsAccess
     && autoPopulateEligibleSpellCount === 0
-    && $spellLimits.cantrips === 0;
+    && $spellLimits.cantrips === 0
+    && !($pendingSpellItemChoiceGrants?.length);
 
   $: shouldShowAllSpellsNotice = hasAllSpellsAccess && !isLevelUpWithNoSpellUpdates;
 
   async function autoSelectAllAccessSpells() {
     if (!hasAllSpellsAccess || loading) return;
 
-    const autoSelectedSpells = getAutoSelectedSpells();
+    const autoSelectedSpells = autoGrantedSpells;
     const desiredIds = autoSelectedSpells
       .map(spell => getSpellSelectionKey(spell))
       .filter(Boolean)
@@ -261,6 +317,7 @@
   }
 
   $: if (hasAllSpellsAccess && !loading) {
+    void autoGrantedSpells;
     autoSelectAllAccessSpells();
   }
 
@@ -316,138 +373,178 @@
     return enrichedNames[key];
   }
 
-  // Calculate max spell level based on class and character level
+  // Calculate max spell level based on the class being selected and that class's level.
   function getMaxSpellLevelForClass(level, className, actor = null) {
-    // Get the current D&D rules version
     const rulesVersion = window.GAS?.dnd5eRules || '2014';
-    const is2024Rules = rulesVersion === '2024';
-    
-    // If we have an actor, try to determine spellcasting progression from actor's spellcasting system
-    if (actor) {
-      const actorData = actor.system || actor.data?.data;
-      if (actorData?.spellcasting) {
-        // Check if this is subclass spellcasting (like Eldritch Knight)
-        const spellcastingEntries = Object.values(actorData.spellcasting);
-        for (const entry of spellcastingEntries) {
-          if (entry.progression) {
-            // Use the progression from the actor's spellcasting system
-            return getMaxSpellLevelByProgression(level, entry.progression, is2024Rules);
-          }
-        }
-      }
-    }
-    
-    // Fallback to class-based detection
-    return getMaxSpellLevelByClassName(level, className, is2024Rules);
+    return resolveMaxSpellLevelForClassSelection({
+      classDoc: $isLevelUp ? $levelUpClassObject : $characterClass,
+      classIdentifier: className,
+      classLevel: level,
+      rulesVersion,
+      actor
+    }).maxSpellLevel;
   }
 
-  // Helper function to calculate max spell level by progression type
-  function getMaxSpellLevelByProgression(level, progression, is2024Rules) {
-    switch (progression) {
-      case 'full':
-        return Math.min(9, Math.ceil(level / 2));
-      case 'half':
-        if (is2024Rules) {
-          return Math.min(5, Math.ceil(level / 4));
-        } else {
-          return Math.min(5, Math.ceil((level - 1) / 4));
-        }
-      case 'third':
-        return Math.min(4, Math.ceil((level - 2) / 6));
-      case 'pact':
-        // Warlock progression
-        if (level >= 17) return 5;
-        if (level >= 11) return 3;
-        if (level >= 7) return 2;
-        if (level >= 1) return 1;
-        return 0;
-      default:
-        return 0;
+  function filterSpellForGrant(spell, grant) {
+    if (!spell || !grant) return false;
+    // List membership is applied when loading availableSpells for grant lists.
+    // Only enforce the advancement's spell level restriction here.
+    const level = spell.system?.level ?? 0;
+    if (grant.levelRange) {
+      if (level < grant.levelRange.min || level > grant.levelRange.max) return false;
+    }
+    if (grant.poolUuids?.length) {
+      const ids = [spell.uuid, spell.flags?.dnd5e?.sourceId, spell.flags?.core?.sourceId].filter(Boolean);
+      if (!ids.some((id) => grant.poolUuids.includes(id))) return false;
+    }
+    return true;
+  }
+
+  let spellLoadGeneration = 0;
+  let grantAvailableSpells = [];
+
+  async function loadSpellsForActorAndGrants(activeActor) {
+    const loadGeneration = ++spellLoadGeneration;
+    const isCancelled = () => loadGeneration !== spellLoadGeneration;
+    loading = true;
+    try {
+      if (activeActor) {
+        initializeSpellSelection(activeActor);
+      }
+
+      const grants = refreshPendingSpellItemChoiceGrants(activeActor);
+      const grantLists = [...new Set(grants.flatMap((g) => g.spellLists || []).filter(Boolean))];
+
+      const classIds = Array.isArray(characterClassName)
+        ? characterClassName
+        : (characterClassName ? [characterClassName] : []);
+      const normalizedClassIds = classIds
+        .map((id) => String(id || '').toLowerCase())
+        .filter(Boolean);
+
+      // Fighter + Magic Initiate: load grant lists only (class has no spell list).
+      // Caster + grants: keep the class list separate from feature-grant lists.
+      // Never fall back to a non-caster class id when grants are pending — that
+      // yields an empty pool and "No spells available".
+      const classHasSpellPicksNow = Boolean(
+        ($spellLimits?.cantrips || 0) > 0
+        || ($spellLimits?.spells || 0) > 0
+        || $spellLimits?.hasAllSpells
+      );
+      let loadIds;
+      if (classHasSpellPicksNow) {
+        loadIds = normalizedClassIds;
+      } else if (grantLists.length) {
+        loadIds = grantLists;
+      } else if (grants.length) {
+        // Grants without list ids (allowDrops / unreadable restriction): load all
+        // pack spells; per-grant levelRange still filters in the panel.
+        loadIds = null;
+      } else {
+        // Teardown / non-caster with no grants: do not load a fallback class list
+        // (previously defaulted to bard and warned after Actor Studio closed).
+        loadIds = [];
+      }
+
+      window.GAS?.log?.d?.('[SPELLS] Loading spells for grants/class', {
+        loadIds,
+        grantLists,
+        grantCount: grants.length,
+        classHasSpellPicksNow
+      });
+
+      if (isCancelled()) return;
+
+      const classLoad = loadIds === null
+        ? loadAvailableSpells(null, { isCancelled })
+        : loadIds.length
+          ? loadAvailableSpells(
+            loadIds.length === 1 ? loadIds[0] : loadIds,
+            { isCancelled }
+          )
+          : Promise.resolve().then(() => {
+            if (!isCancelled()) availableSpells.set([]);
+            return [];
+          });
+
+      let grantLoad = null;
+      if (classHasSpellPicksNow && grants.length) {
+        const grantLoadIds = grantLists.length ? grantLists : null;
+        grantLoad = loadAvailableSpells(
+          grantLoadIds && grantLoadIds.length === 1 ? grantLoadIds[0] : grantLoadIds,
+          { isCancelled, commit: false, notifyMissingSources: false }
+        );
+      }
+
+      const [, loadedGrants] = await Promise.all([classLoad, grantLoad]);
+
+      if (isCancelled()) return;
+
+      if (grantLoad) {
+        grantAvailableSpells = Array.isArray(loadedGrants) ? loadedGrants : [];
+      } else {
+        grantAvailableSpells = get(availableSpells) || [];
+      }
+    } finally {
+      if (!isCancelled()) loading = false;
     }
   }
 
-  // Helper function to calculate max spell level by class name (fallback)
-  function getMaxSpellLevelByClassName(level, className, is2024Rules) {
-    const normalizedClassName = String(className || '')
-      .toLowerCase()
-      .replace(/^dnd5e\.classes\./, '')
-      .trim();
+  let lastGrantSpellLoadKey = '';
 
-    // Standard D&D 5e spellcasting progression for full casters
-    const fullCasters = ['bard', 'cleric', 'druid', 'sorcerer', 'wizard'];
-    const halfCasters = ['paladin', 'ranger'];
-    const thirdCasters = ['arcane trickster', 'arcane-trickster', 'eldritch knight', 'eldritch-knight', 'trickster'];
-    const warlockProgression = ['warlock'];
-    
-    if (fullCasters.includes(normalizedClassName)) {
-      // Full casters: spell level = Math.ceil(character level / 2), max 9
-      return Math.min(9, Math.ceil(level / 2));
-    } else if (halfCasters.includes(normalizedClassName)) {
-      // Half casters: Different progression for 2014 vs 2024 rules
-      if (is2024Rules) {
-        // 2024 rules: Half casters start spellcasting at level 1
-        return Math.min(5, Math.ceil(level / 4));
-      } else {
-        // 2014 rules: Half casters start spellcasting at level 2
-        return Math.min(5, Math.ceil((level - 1) / 4));
-      }
-    } else if (thirdCasters.includes(normalizedClassName)) {
-      // Third casters: spell level = Math.ceil((character level - 2) / 6), max 4
-      return Math.min(4, Math.ceil((level - 2) / 6));
-    } else if (warlockProgression.includes(normalizedClassName)) {
-      // Warlocks have their own progression based on D&D 5e warlock table
-      // Spell levels increase at 3, 5, 7, and 9
-      if (level >= 9) return 5;
-      if (level >= 7) return 4;
-      if (level >= 5) return 3;
-      if (level >= 3) return 2;
-      if (level >= 1) return 1;
-      return 0;
-    } else if (normalizedClassName === 'artificer') {
-      // Artificers: Different progression for 2014 vs 2024 rules
-      if (is2024Rules) {
-        // 2024 rules: Artificers start spellcasting at level 1
-        return Math.min(5, Math.ceil(level / 4));
-      } else {
-        // 2014 rules: Artificers start spellcasting at level 2
-        if (level < 2) return 0;
-        return Math.min(5, Math.ceil((level - 1) / 4));
-      }
+  function spellPoolLoadKey(activeActor, className, grants) {
+    const grantListsKey = (grants || [])
+      .flatMap((g) => g.spellLists || [])
+      .slice()
+      .sort()
+      .join('|');
+    const classIds = Array.isArray(className)
+      ? className
+      : (className ? [className] : []);
+    const classKey = classIds
+      .map((id) => String(id || '').toLowerCase())
+      .filter(Boolean)
+      .sort()
+      .join(',');
+    return `${activeActor?.id || activeActor?.name || ''}:${grantListsKey}:${classKey}`;
+  }
+
+  // Keep grants in sync when the in-game actor lands after advancements,
+  // and reload spell pools when grant lists or the selected class list change.
+  $: if (spellActor) {
+    refreshPendingSpellItemChoiceGrants(spellActor);
+    const loadKey = spellPoolLoadKey(spellActor, characterClassName, $pendingSpellItemChoiceGrants);
+    if (loadKey && loadKey !== lastGrantSpellLoadKey) {
+      lastGrantSpellLoadKey = loadKey;
+      loadSpellsForActorAndGrants(spellActor).catch((error) => {
+        window.GAS?.log?.w?.('[SPELLS] Failed to load spells, retrying once:', error);
+        if (lastGrantSpellLoadKey !== loadKey) return;
+        loadSpellsForActorAndGrants(spellActor).catch((retryError) => {
+          if (lastGrantSpellLoadKey === loadKey) lastGrantSpellLoadKey = '';
+          window.GAS?.log?.w?.('[SPELLS] Failed to load spells:', retryError);
+        });
+      });
     }
-    
-    // Non-spellcasting classes
-    return 0;
   }
 
   // Fetch spells when component mounts
   onMount(async () => {
-    loading = true;
-    
-    // Initialize spell selection with current actor
-    initializeSpellSelection($actor);
-    
-    // Load available spells with character class filtering
-    // Note: This might be overridden by LevelUpStateMachine, but we need it for character creation
-    await loadAvailableSpells(characterClassName);
-    
-    // Debug logging
-    // window.GAS.log.d(`[SPELLS DEBUG] Loaded spells:`, {
-    //   totalSpells: $availableSpells.length,
-    //   effectiveCharacterLevel,
-    //   storeMaxSpellLevel: $maxSpellLevel,
-    //   calculatedMaxSpellLevel,
-    //   effectiveMaxSpellLevel,
-    //   characterClassName,
-    //   spellLimits,
-    //   sampleSpells: $availableSpells.slice(0, 5).map(s => ({
-    //     name: s.name,
-    //     level: s.system?.level,
-    //     classes: s.labels?.classes || []
-    //   }))
-    // });
-    
-    loading = false;
-    window.GAS.log.d('[SPELLS] Component mounted, loading set to false, availableSpells count:', $availableSpells.length);
+    const mountLoadKey = spellPoolLoadKey(spellActor, characterClassName, $pendingSpellItemChoiceGrants);
+    if (!lastGrantSpellLoadKey || lastGrantSpellLoadKey !== mountLoadKey) {
+      lastGrantSpellLoadKey = mountLoadKey;
+      try {
+        await loadSpellsForActorAndGrants(spellActor);
+      } catch (error) {
+        if (lastGrantSpellLoadKey === mountLoadKey) lastGrantSpellLoadKey = '';
+        window.GAS?.log?.w?.('[SPELLS] Failed to load spells:', error);
+      }
+    }
+    window.GAS.log.d('[SPELLS] Component mounted, availableSpells:', $availableSpells.length, 'grants:', $pendingSpellItemChoiceGrants.length, {
+      actorName: spellActor?.name,
+      actorInGame: $actorInGame?.name,
+      docActor: $actor?.name,
+      grantLists: ($pendingSpellItemChoiceGrants || []).map((g) => g.spellLists)
+    });
 
     // Find the actual scrolling container (section.a from PCAppShell)
     const scrollingContainer = document.querySelector('#foundryvtt-actor-studio-pc-sheet section.a');
@@ -465,6 +562,9 @@
   });
 
   onDestroy(() => {
+    // Invalidate in-flight loads so late CompendiumBrowser results cannot toast
+    // after Actor Studio has already closed.
+    spellLoadGeneration += 1;
     if (cleanup) {
       cleanup();
     }
@@ -477,10 +577,9 @@
     if (!hasAllSpellsAccess) {
       selectedSpellsList = mappedSelections;
     } else {
-      selectedSpellsList = mergeAutoGrantedSelections(mappedSelections, getAutoSelectedSpells());
+      selectedSpellsList = mergeAutoGrantedSelections(mappedSelections, autoGrantedSpells);
     }
   }
-  $: actorSpells = $actor.items.filter(item => item.type === 'spell');
 
   $: window.GAS.log.g(actorSpells);
 
@@ -502,7 +601,9 @@
       );
     
     const alreadySelected = selectedSpellsList.map(item => item.id).includes(spell._id);
-    const alreadyKnown = actorSpells.map(item => item.name).includes(spell.name);
+    // Source-class aware: multiclass characters may learn the same spell name
+    // under a different casting class (different attack/DC / prep list).
+    const alreadyKnown = isSpellKnownForSourceClass(spell.name);
 
     // NOTE: class availability is already resolved by `loadAvailableSpells()` and
     // embedded in the `availableSpells` store. The UI should not re-run class
@@ -604,7 +705,7 @@
   // Get spell school display name
   function getSchoolName(spell, forList = false) {
     const school = spell.system?.school;
-    if (!school || school === 'Unknown') {
+    if (!school || String(school).toLowerCase() === 'unknown') {
       return forList ? '' : '—';
     }
     return school;
@@ -616,13 +717,13 @@
     return level === 0 ? t('Spells.Cantrip') : `${t('Spells.Level')} ${level}`;
   }
 
-  // Get casting time display
+  // Activation badge: A/B/R/S/N (dnd5e 3.x cost + 4.x value)
   function getCastingTimeDisplay(spell) {
-    // window.GAS.log.q(spell)
-    return spell.system?.activation?.value && spell.system?.activation?.type 
-      ? `${spell.system.activation.value} ${spell.system.activation.type}`
-        : spell.system?.activation?.type ? spell.system?.activation?.type
-      : 'Unknown';
+    return getSpellActivationDisplay(spell);
+  }
+
+  function getComponentsDisplay(spell) {
+    return getSpellComponentsDisplay(spell);
   }
 
   $: displayedSelectedSpellCount = selectedSpellsList.filter((entry) => (entry?.spell?.system?.level || 0) > 0).length
@@ -631,11 +732,13 @@
   $: cantripCountAtLimit = $currentSpellCounts.cantrips >= $spellLimits.cantrips
   $: spellCountAtLimit = effectiveSelectedSpellCount >= displaySpellLimit
   $: shouldHideSpellSearch = hasAllSpellsAccess && spellCountAtLimit
-  $: shouldHideAvailableSpellsPanel = hasAllSpellsAccess && spellCountAtLimit && $spellLimits.cantrips === 0
+  $: hasClassSpellPicks = Boolean($spellLimits.cantrips || displaySpellLimit)
+  $: shouldHideAvailableSpellsPanel = (hasAllSpellsAccess && spellCountAtLimit && $spellLimits.cantrips === 0)
+    || !hasClassSpellPicks
 </script>
 
 <template lang="pug">
-spells-tab-container(clas:readonlys="{isDisabled}")
+spells-tab-container.spells-tab-container(clas:readonlys="{isDisabled}")
  
   +if("isDisabled")
     .info-message {t('Spells.SpellsReadOnly')}
@@ -664,19 +767,31 @@ spells-tab-container(clas:readonlys="{isDisabled}")
           p 
             em Note: You still need to select your cantrips as they cannot be changed later.
   +if("!isDisabled")
-    .sticky-header(class:hidden="{!scrolled}")
-      SpellCounterGrid(
-        cantripLabel="{t('Spells.Cantrips')}"
-        spellLabel="{t('Spells.Spells')}"
-        cantripCount="{$currentSpellCounts.cantrips}"
-        cantripLimit="{$spellLimits.cantrips}"
-        spellCount="{effectiveSelectedSpellCount}"
-        spellLimit="{uiSpellLimit}"
-        cantripCountAtLimit="{cantripCountAtLimit}"
-        spellCountAtLimit="{spellCountAtLimit}"
+    +if("hasClassSpellPicks")
+      .sticky-header(class:hidden="{!scrolled}")
+        SpellCounterGrid(
+          cantripLabel="{t('Spells.Cantrips')}"
+          spellLabel="{t('Spells.Spells')}"
+          cantripCount="{$currentSpellCounts.cantrips}"
+          cantripLimit="{$spellLimits.cantrips}"
+          spellCount="{effectiveSelectedSpellCount}"
+          spellLimit="{uiSpellLimit}"
+          cantripCountAtLimit="{cantripCountAtLimit}"
+          spellCountAtLimit="{spellCountAtLimit}"
+        )
+    +if("!hasClassSpellPicks")
+      SpellItemChoiceGrantsPanel(
+        availableSpells="{$availableSpells}"
+        isDisabled="{isDisabled}"
+        loading="{loading}"
+        fillLayout="{true}"
+        filterSpellForGrant="{filterSpellForGrant}"
       )
     .spells-tab
-      +if("$spellLimits.cantrips || displaySpellLimit")
+      +if("!loading && !hasClassSpellPicks && !($pendingSpellItemChoiceGrants?.length)")
+        .info-message
+          p {t('Spells.NoFeatureSpellGrantsFound')}
+      +if("hasClassSpellPicks")
         SelectedSpellsPanel(
           scrolled="{scrolled}"
           cantripCountAtLimit="{cantripCountAtLimit}"
@@ -694,38 +809,46 @@ spells-tab-container(clas:readonlys="{isDisabled}")
           getSchoolName="{getSchoolName}"
         )
 
-      AvailableSpellsPanel(
-        className="{displayClassName}"
-        loading="{loading}"
-        isDisabled="{isDisabled}"
-        shouldHideAvailableSpellsPanel="{shouldHideAvailableSpellsPanel}"
-        shouldHideSpellSearch="{shouldHideSpellSearch}"
-        keywordFilter="{keywordFilter}"
-        filteredSpells="{filteredSpells}"
-        spellLevels="{spellLevels}"
-        spellsByLevel="{spellsByLevel}"
-        expandedLevels="{expandedLevels}"
-        cantripCountAtLimit="{cantripCountAtLimit}"
-        spellCountAtLimit="{spellCountAtLimit}"
-        hasAllSpellsAccess="{hasAllSpellsAccess}"
-        spellCountAtLimitForNotice="{spellCountAtLimit}"
-        onKeywordFilter="{handleKeywordFilter}"
-        toggleSpellLevel="{toggleSpellLevel}"
-        addToSelection="{addToSelection}"
-        getEnrichedName="{getEnrichedName}"
-        getSchoolName="{getSchoolName}"
-        getCastingTimeDisplay="{getCastingTimeDisplay}"
-      )
+      +if("hasClassSpellPicks")
+        AvailableSpellsPanel(
+          className="{displayClassName}"
+          loading="{loading}"
+          isDisabled="{isDisabled}"
+          shouldHideAvailableSpellsPanel="{shouldHideAvailableSpellsPanel}"
+          shouldHideSpellSearch="{shouldHideSpellSearch}"
+          keywordFilter="{keywordFilter}"
+          filteredSpells="{filteredSpells}"
+          spellLevels="{spellLevels}"
+          spellsByLevel="{spellsByLevel}"
+          expandedLevels="{expandedLevels}"
+          cantripCountAtLimit="{cantripCountAtLimit}"
+          spellCountAtLimit="{spellCountAtLimit}"
+          hasAllSpellsAccess="{hasAllSpellsAccess}"
+          spellCountAtLimitForNotice="{spellCountAtLimit}"
+          onKeywordFilter="{handleKeywordFilter}"
+          toggleSpellLevel="{toggleSpellLevel}"
+          addToSelection="{addToSelection}"
+          getEnrichedName="{getEnrichedName}"
+          getSchoolName="{getSchoolName}"
+          getCastingTimeDisplay="{getCastingTimeDisplay}"
+          getComponentsDisplay="{getComponentsDisplay}"
+          grantAvailableSpells="{grantAvailableSpells}"
+          filterSpellForGrant="{filterSpellForGrant}"
+        )
 </template>
 
 <style lang="sass">
   @import "../../../../../styles/Mixins.sass"
 
-  .spells-tab-container 
+  spells-tab-container,
+  .spells-tab-container
     height: 100%
     width: 100%
+    min-height: 0
     display: flex
     flex-direction: column
+    overflow-x: hidden
+    overflow-y: auto
 
     &.readonly
       opacity: 0.7
@@ -819,7 +942,10 @@ spells-tab-container(clas:readonlys="{isDisabled}")
 
   .spells-tab
     display: flex
-    height: 100%
+    flex-direction: row
+    height: auto
     width: 100%
-    flex: 1
+    flex: 1 0 auto
+    min-height: 16rem
+    min-width: 0
 </style>

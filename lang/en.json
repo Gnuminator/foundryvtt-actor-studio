@@ -16,6 +16,13 @@
       "EquipmentSelectionNotViable": "Starting Equipment could not be selected because the selected data types do not include starting equipment data."
     },
     "ActorStudio": "Actor Studio",
+    "Resume": {
+      "Title": "Unfinished Character",
+      "Content": "This character is not finished. Continue in Actor Studio from its current state?",
+      "Continue": "Continue in Actor Studio",
+      "OpenSheet": "Open Sheet",
+      "Button": "Continue in Actor Studio"
+    },
     "CreateActor": "Create Actor",
     "Cancel": "Cancel",
     "Dialog": {
@@ -37,6 +44,11 @@
     "Disabled": "Disabled",
     "AbilityScores": "Ability Scores",
     "Advancements": "Advancements",
+    "AdvancementTab": {
+      "SpellChoiceDelegatedNotice": "Spell selections for this feature are made on the Spells tab.",
+      "SubclassDelegatedNoticeClass": "Subclass selection is made on the Class tab.",
+      "SubclassDelegatedNoticeLevelUp": "Subclass selection is made on the Level Up tab."
+    },
     "Level": "Level",
     "LevelUp": {
       "Button": "Level Up",
@@ -114,7 +126,32 @@
       },
       "Background": {
         "Title": "Background",
-        "Placeholder": "Backgrounds"
+        "Placeholder": "Backgrounds",
+        "Custom": {
+          "Open": "Create Custom Background",
+          "FormTitle": "Custom Background",
+          "Name": "Name",
+          "Abilities": "Ability Scores (choose 3)",
+          "Feat": "Origin Feat",
+          "FeatPlaceholder": "Select an Origin feat",
+          "SkillA": "Skill Proficiency",
+          "SkillB": "Second Skill Proficiency",
+          "SkillPlaceholder": "Select a skill",
+          "Tool": "Tool Proficiency",
+          "ToolPlaceholder": "Select a tool",
+          "GoldHint": "This background grants 50 GP. Buy starting equipment from gold after creation.",
+          "Create": "Create Background",
+          "Loading": "Loading custom background options…",
+          "LoadFailed": "Could not load custom background options.",
+          "NoOriginFeats": "No Origin feats were found in the configured feat sources.",
+          "NoTools": "No tool proficiencies are available.",
+          "Invalid": "Complete every custom background field before creating it.",
+          "Disabled": "Custom background creation is disabled.",
+          "NoGm": "A GM must be connected to create a custom background.",
+          "CreateFailed": "Could not create the custom background.",
+          "WorldGroup": "Custom Backgrounds",
+          "FolderName": "Actor Studio Custom Backgrounds"
+        }
       },
       "Equipment": {
         "Title": "Equipment"
@@ -204,13 +241,33 @@
         "Name": "Disable Advancement Tab",
         "Hint": "Prevents advancements from being captured in the Advancements Tab. Instead they will appear as default for the system – i.e. as a dialog popup window. (Note: this is intended for debugging purposes only – there's not much point in using Actor Studio with this disabled.)"
       },
+      "hitPointAdvancementMode": {
+        "Name": "Hit Point Advancement",
+        "Hint": "Controls how hit point advancements are handled during level-up. Allow Choice lets the player pick. Force Average selects and locks average. Force Roll locks average off so the player must roll. Auto-Roll Force Roll also clicks the roll button automatically.",
+        "Choices": {
+          "allow": "Allow Choice",
+          "average": "Force Average",
+          "roll": "Force Roll",
+          "rollAuto": "Force Roll (Auto-Roll)"
+        }
+      },
       "forceTakeAverageHitPoints": {
         "Name": "Force Take Average Hit Points",
-        "Hint": "When enabled, Actor Studio will force the Take Average option during level-up hit point advancements."
+        "Hint": "Legacy setting. Prefer Hit Point Advancement. When enabled and the new setting is Allow Choice, Actor Studio forces average HP."
       },
       "autoSkipNonChoiceAdvancements": {
         "Name": "Auto-Skip Non-Choice Advancements",
-        "Hint": "When enabled, Actor Studio automatically advances through advancement steps that do not require a player choice (for example Scale Value or fixed Item Grants). Steps with selectable options are left for the player. Off by default."
+        "Hint": "When enabled, Actor Studio automatically clicks Next on informational advancement steps (for example Scale Value, fixed Size, or fixed Item Grants). Steps that need a player decision always wait for an explicit Next, even after the selection is filled. Complete is never auto-clicked. Off by default."
+      },
+      "autoSkipNextButtonFlashMs": {
+        "Name": "Auto-Skip Next Flash (ms)",
+        "Hint": "How long to highlight the Next button before auto-skip clicks it, so players can see the step advancing. Only used when Auto-Skip Non-Choice Advancements is enabled."
+      },
+      "playerAdvancementSelectionGuardrails": {
+        "Name": "Player Guardrails",
+        "Hint": "When enabled, Next and Complete stay blocked (red, struck through) until all mandatory advancement selections are made. Optional choices are not required. Off by default.",
+        "BlockedTooltip": "Complete all mandatory selections before continuing.",
+        "BlockedNotification": "Complete all mandatory advancement selections before continuing."
       },
       "DisableOtherActorCreationOptionsForPlayers": {
         "Name": "Disable other Create Actor button",
@@ -319,6 +376,10 @@
         "Name": "Non-GMs can only create PCs",
         "Hint": "If enabled, non-GMs will only be able to create Player Characters, not other actor types"
       },
+      "AllowCustomBackgroundCreation": {
+        "Name": "Allow custom background creation",
+        "Hint": "When enabled, 2024 character creation can build a custom background on the Background tab. The background is stored as a world Item."
+      },
       "WindowX": {
         "Name": "Actor Studio application window width",
         "Hint": "Set the initial width for the window here"
@@ -383,6 +444,10 @@
       "ShowLevelPreviewDropdown": {
         "Name": "Show Level Preview Dropdown (Race, Background, Class)",
         "Hint": "If enabled, shows level-based preview content in the Race, Background, and Class tabs. If disabled, the selected item's description uses the full-width panel."
+      },
+      "CollapseDefaultDescriptionSections": {
+        "Name": "Collapse [+] description sections",
+        "Hint": "If enabled, description headers marked [+] start collapsed in Actor Studio. Headers marked [-] stay open."
       },
       "CharacterCreationTabOrder": {
         "Name": "Character Creation Tab Order",
@@ -548,7 +613,7 @@
       "NamePlaceholder": "Enter list name",
       "Type": "Type",
       "TypeClass": "Class",
-      "TypeSubclass": "Subclass", 
+      "TypeSubclass": "Subclass",
       "TypeRace": "Race",
       "TypeRace2024": "Species",
       "TypeBackground": "Background",
@@ -635,29 +700,23 @@
       "Loading": "Loading spells...",
       "NoSpells": "No spells available. Please check your compendium sources in the module settings.",
       "NoMatchingSpells": "No matching spells found.",
+      "MissingSources": "{missing} of {expected} {class} spell(s) from the class SpellList were not found in configured spell sources (found {found}). Missing: {sample}",
       "SpellsReadOnly": "Spell selections have been completed and are now read-only",
       "CantripLimitReached": "You have reached the maximum number of cantrips for your level and class.",
       "SpellLimitReached": "You have reached the maximum number of spells for your level and class.",
       "MaxLvl": "Max Spell Lvl.",
       "Spells": "Spells",
       "Cantrips": "Cantrips",
-      "Level": "Lvl"
-    },
-    "FeatSpells": {
-      "Title": "Feat Spell Selection",
-      "Description": "Some of your feats grant access to additional spells. Please select the required spells for each feat.",
-      "Loading": "Loading feat requirements...",
-      "Error": "Error loading feat spell requirements: {error}",
-      "NoRequirements": "No feat spell selections are required.",
-      "ChooseCount": "Choose {count}",
-      "ManualReview": "This feat requires manual review. Please add the spells manually after completing the level-up process.",
-      "LoadingSpells": "Loading available spells...",
-      "Complete": "Complete",
-      "Skip": "Skip",
-      "Retry": "Retry",
-      "SelectedSpells": "Selected Spells",
-      "AvailableSpells": "Available Spells",
-      "NoSpellsSelected": "No spells selected"
+      "Level": "Lvl",
+      "School": "School",
+      "Activation": "Activation",
+      "Components": "Components",
+      "FeatureSpellGrants": "Feature spell grants",
+      "FeatureSpellGrantsHint": "Select spells granted by feats and features (for example Magic Initiate). These are separate from your class spell picks.",
+      "FeatureSpellGrantsRequired": "Finish feature spell selections before skipping or finalizing.",
+      "NoFeatureSpellGrantsFound": "No feature spell picks were found on this character. If you expected Magic Initiate (or similar), check that the feat is on the actor and try reopening Actor Studio.",
+      "GrantSelectionComplete": "Selection complete for this grant.",
+      "Remove": "Remove"
     },
     "FeatSelector": {
       "Title": "Select a Feat",
@@ -685,6 +744,10 @@
       "nec": "Necromancy",
       "trs": "Transmutation"
     },
-    "Cantrip": "Cantrip"
+    "Cantrip": "Cantrip",
+    "Layout": {
+      "ResizeColumns": "Drag to resize columns",
+      "ResetColumns": "Reset column widths"
+    }
   }
 }

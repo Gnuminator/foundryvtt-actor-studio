@@ -73,6 +73,7 @@ vi.mock('~/src/helpers/Utility', () => ({
 vi.mock('~/src/stores/index', () => ({
   readOnlyTabs: mockWritable([]),
   characterClass: mockWritable({ name: 'Cleric' }),
+  characterSubClass: mockWritable(null),
   level: mockWritable(4),
   isLevelUp: mockWritable(true),
   newLevelValueForExistingClass: mockWritable(4),
@@ -170,15 +171,8 @@ describe('Spell Level-Up No Updates Logic', () => {
         if (level >= 1) return 1;
         return 0;
       } else if (className === 'Artificer') {
-        // Artificers: Different progression for 2014 vs 2024 rules
-        if (is2024Rules) {
-          // 2024 rules: Artificers start spellcasting at level 1
-          return Math.min(5, Math.ceil(level / 4));
-        } else {
-          // 2014 rules: Artificers start spellcasting at level 2
-          if (level < 2) return 0;
-          return Math.min(5, Math.ceil((level - 1) / 4));
-        }
+        // Artificer starts spellcasting at level 1 in both 2014 and 2024.
+        return Math.min(5, Math.ceil(level / 4));
       }
       return 0;
     };

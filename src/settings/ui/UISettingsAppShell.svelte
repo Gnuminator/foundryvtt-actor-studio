@@ -75,6 +75,15 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
             span {game.i18n.localize('GAS.Setting.ShowLevelPreviewDropdown.Name')}
           p.hint {game.i18n.localize('GAS.Setting.ShowLevelPreviewDropdown.Hint')}
 
+        .setting-item
+          label
+            input(
+              type="checkbox"
+              bind:checked="{collapseDefaultDescriptionSections}"
+            )
+            span {game.i18n.localize('GAS.Setting.CollapseDefaultDescriptionSections.Name')}
+          p.hint {game.i18n.localize('GAS.Setting.CollapseDefaultDescriptionSections.Hint')}
+
       .setting-group
         h3 Illuminated Description Options
         
@@ -117,6 +126,7 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
   import { TJSApplicationShell } from '@typhonjs-fvtt/runtime/svelte/component/application';
   import { MODULE_ID } from '~/src/helpers/constants';
   import { safeGetSetting } from '~/src/helpers/Utility';
+  import { withSettingsReloadBatch } from '../confirmationHelpers';
 
   export let elementRoot;
 
@@ -132,22 +142,30 @@ TJSApplicationShell(bind:elementRoot="{elementRoot}")
   let illuminatedWidth = safeGetSetting(MODULE_ID, 'illuminatedWidth', '100');
   let illuminatedHeight = safeGetSetting(MODULE_ID, 'illuminatedHeight', '100');
   let showLevelPreviewDropdown = safeGetSetting(MODULE_ID, 'showLevelPreviewDropdown', false);
+  let collapseDefaultDescriptionSections = safeGetSetting(MODULE_ID, 'collapseDefaultDescriptionSections', false);
 
   async function saveSettings() {
     try {
-      await game.settings.set(MODULE_ID, 'windowX', windowX);
-      await game.settings.set(MODULE_ID, 'windowY', windowY);
-      await game.settings.set(MODULE_ID, 'showButtonInSideBar', showButtonInSideBar);
-      await game.settings.set(MODULE_ID, 'keepActorStudioOnTop', keepActorStudioOnTop);
-      await game.settings.set(MODULE_ID, 'experimentalCharacterNameStyling', experimentalCharacterNameStyling);
-      await game.settings.set(MODULE_ID, 'illuminatedDescription', illuminatedDescription);
-      await game.settings.set(MODULE_ID, 'illuminatedWidth', illuminatedWidth);
-      await game.settings.set(MODULE_ID, 'illuminatedHeight', illuminatedHeight);
-      await game.settings.set(
-        MODULE_ID,
-        'showLevelPreviewDropdown',
-        showLevelPreviewDropdown,
-      );
+      await withSettingsReloadBatch(async () => {
+        await game.settings.set(MODULE_ID, 'windowX', windowX);
+        await game.settings.set(MODULE_ID, 'windowY', windowY);
+        await game.settings.set(MODULE_ID, 'showButtonInSideBar', showButtonInSideBar);
+        await game.settings.set(MODULE_ID, 'keepActorStudioOnTop', keepActorStudioOnTop);
+        await game.settings.set(MODULE_ID, 'experimentalCharacterNameStyling', experimentalCharacterNameStyling);
+        await game.settings.set(MODULE_ID, 'illuminatedDescription', illuminatedDescription);
+        await game.settings.set(MODULE_ID, 'illuminatedWidth', illuminatedWidth);
+        await game.settings.set(MODULE_ID, 'illuminatedHeight', illuminatedHeight);
+        await game.settings.set(
+          MODULE_ID,
+          'showLevelPreviewDropdown',
+          showLevelPreviewDropdown,
+        );
+        await game.settings.set(
+          MODULE_ID,
+          'collapseDefaultDescriptionSections',
+          collapseDefaultDescriptionSections,
+        );
+      });
 
       ui.notifications.info('UI settings saved successfully');
       application.close();

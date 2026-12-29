@@ -1,9 +1,9 @@
-import { get } from 'svelte/store';
 import { MODULE_ID } from '~/src/helpers/constants';
-import { characterSubClass, levelUpSubClassObject } from '~/src/stores/storeDefinitions';
+import { getActorStudioSelectedSubclass } from '~/src/helpers/advancementSubclassDelegation';
 import { resetLevelUpStores } from '~/src/stores';
 import PCApplication from '~/src/app/PCApplication.js';
 import { bringActorStudioToFront, safeGetSetting, restorePendingActorSheetsAfterLevelUp } from '~/src/helpers/Utility';
+import { isIncompleteActorStudioCharacter } from '~/src/helpers/incompleteActor';
 
 let gasCloseSheetRestoreHookRegistered = false;
 
@@ -151,6 +151,11 @@ export function dnd5eSheet2UI(app, html, data) {
 
   const isMilestoneLeveling = safeGetSetting(MODULE_ID, 'milestoneLeveling', false);
 
+  if (isIncompleteActorStudioCharacter(actor)) {
+    window.GAS.log.d('[GAS] dnd5eSheet2UI: Actor Studio creation is incomplete; hiding Level Up.');
+    return;
+  }
+
   if (!hasClasses || (!isMilestoneLeveling && (actor.system.details.xp.max - actor.system.details.xp.value > 0))) {
     window.GAS.log.d('[GAS] dnd5eSheet2UI: No classes or not eligible for level up.');
     return;
@@ -208,6 +213,8 @@ export function tidy5eSheetUI(app, element, data) {
   const actor = data.actor;
   window.GAS.log.g('actor', actor);
   window.GAS.log.g(1)
+
+  if (isIncompleteActorStudioCharacter(actor)) return;
 
   // Determine classes across dnd5e versions (v3 vs v4)
   let classes;
@@ -366,15 +373,13 @@ export function initLevelup() {
     tidy5eSheetUI(app, element, data);
   });
 
-  //- Subclass advancement flow (dnd5e 5.3+): html may be a raw HTMLElement on Foundry 14 / ApplicationV2 hooks
+  //- Subclass advancement flow (dnd5e 5.x ApplicationV1 / 6.x ApplicationV2).
+  //- Disable native browse when AS Class/Level Up already selected.
+  //- Full hide + notice is handled in captureAdvancement (#219). No-op on dnd5e 3.3.1.
+  //- Do not set app.subclass: AS embeds via dropItemRegistry (avoids double-embed on Next).
   Hooks.on("renderSubclassFlow", (app, html) => {
     const $html = html && typeof html.find === 'function' ? html : $(html);
-    const subFromCreation = get(characterSubClass);
-    const subFromLevelUp = get(levelUpSubClassObject);
-    const sub =
-      (subFromCreation && subFromCreation !== false ? subFromCreation : null) ||
-      subFromLevelUp ||
-      null;
+    const sub = getActorStudioSelectedSubclass();
     const name = sub?.name ?? '';
 
     if (name) {

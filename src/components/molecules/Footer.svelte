@@ -41,6 +41,7 @@
   import { goldChoices, totalGoldFromChoices, areGoldChoicesComplete } from "~/src/stores/goldChoices";
   import { shopCart, cartTotalCost, remainingGold, finalizePurchase } from '~/src/stores/equipmentShop';
   import { spellProgress, spellLimits, currentSpellCounts } from '~/src/stores/spellSelection';
+  import { spellItemChoiceGrantProgress } from '~/src/stores/spellItemChoiceGrants';
   import { isGenerating } from '~/src/stores/biography';
   import { biographyContent, characterDetails } from '~/src/stores/biography';
   import { updateSource, switchActorToDefaultDnd5eSheetForLevelUp, isCoreSheetSwitchRequiredForLevelUp } from '~/src/helpers/Utility';
@@ -100,11 +101,25 @@
   // Add state for processing spells
   const isProcessingSpells = writable(false);
 
-  // Add state for processing feat spells
-  const isProcessingFeatSpells = writable(false);
-
   // Add state for tracking if equipment has been added this session
   const hasAddedEquipmentThisSession = writable(false);
+
+  // Class spell progress + feature/feat ItemChoice grants (#176)
+  $: spellsTabComplete = ($spellProgress?.progressPercentage === 100)
+    && (!$spellItemChoiceGrantProgress?.hasGrants || Boolean($spellItemChoiceGrantProgress?.isComplete));
+  $: spellsTabProgressPercentage = (() => {
+    const classPct = $spellProgress?.progressPercentage ?? 100;
+    const grantProg = $spellItemChoiceGrantProgress;
+    if (!grantProg?.hasGrants) return classPct;
+    // Weight by required picks so incomplete grants cannot read as 100%.
+    const classRequired = $spellProgress?.totalRequired || 0;
+    const grantRequired = grantProg.totalRequired || 0;
+    const totalRequired = classRequired + grantRequired;
+    if (totalRequired <= 0) return grantProg.isComplete ? 100 : 0;
+    const classSelected = Math.min($spellProgress?.totalSelected || 0, classRequired);
+    const grantSelected = grantProg.totalSelected || 0;
+    return Math.round(((classSelected + grantSelected) / totalRequired) * 100);
+  })();
 
   // Store references for workflow functions
   const storeRefs = {
@@ -400,6 +415,12 @@
 
   // Handle skipping spells in level-up mode
   async function handleSkipSpells() {
+    if (get(spellItemChoiceGrantProgress)?.hasGrants
+      && !get(spellItemChoiceGrantProgress)?.isComplete) {
+      ui.notifications?.warn?.(t('Spells.FeatureSpellGrantsRequired'));
+      return;
+    }
+
     const levelUpMode = get(isLevelUp);
     let levelUpState = null;
     if (levelUpMode) {
@@ -418,41 +439,6 @@
     await handleSkipSpellsLevelUp({
       stores: storeRefs
     });
-  }
-
-  // Handle feat spell completion
-  async function handleCompleteFeatSpells() {
-    isProcessingFeatSpells.set(true);
-    try {
-      const actor = get(actorInGame);
-      const isLevelUpWorkflow = get(isLevelUp);
-      
-      if (isLevelUpWorkflow) {
-        const levelUpFSM = getLevelUpFSM();
-        levelUpFSM.handle(LEVELUP_EVENTS.FEAT_SPELLS_COMPLETE);
-      } else {
-        const workflowFSM = getWorkflowFSM();
-        workflowFSM.handle(WORKFLOW_EVENTS.FEAT_SPELLS_COMPLETE);
-      }
-    } catch (err) {
-      window.GAS?.log?.e?.('[FOOTER] Error completing feat spell selection:', err);
-      ui.notifications?.error(err.message);
-    } finally {
-      isProcessingFeatSpells.set(false);
-    }
-  }
-
-  // Handle skipping feat spells
-  async function handleSkipFeatSpells() {
-    const isLevelUpWorkflow = get(isLevelUp);
-    
-    if (isLevelUpWorkflow) {
-      const levelUpFSM = getLevelUpFSM();
-      levelUpFSM.handle(LEVELUP_EVENTS.SKIP_FEAT_SPELLS);
-    } else {
-      const workflowFSM = getWorkflowFSM();
-      workflowFSM.handle(WORKFLOW_EVENTS.SKIP_FEAT_SPELLS);
-    }
   }
 
   // Handle biography completion
@@ -721,12 +707,12 @@
 <template lang="pug">
 .footer-container
   +if("FOOTER_TABS.includes($activeTab)")
-    .flexrow.gap-10.pr-md.mt-sm
+    .footer-main.flexrow.gap-10.pr-md.mt-sm
       //- Character name section (not available in level-up tab)
       +if("CHARACTER_CREATION_TABS.includes($activeTab) && $activeTab !== 'level-up'")
-        .flex2
+        .footer-name.flex2
           .flexcol
-            .flexrow.gap-10
+            .footer-name-row.flexrow.gap-10
               .flex0.right.mt-xs.no-wrap.ml-md
                 label.character-name-label(
                   on:click="{randomize}" 
@@ -748,7 +734,7 @@
                       img(src="modules/foundryvtt-actor-studio/assets/ChatGPT_logo.svg" alt="Generate name via ChatGPT" style="height: 100%; max-height: 30px; border: none; width: auto;")
       
       //- Progress and buttons section
-      .flex1
+      .footer-actions.flex1
         +if("$isLevelUp && $activeTab === 'level-up'")
           .progress-container
             ProgressBar(progress="{levelUpProgress}")
@@ -802,8 +788,8 @@
             +if("$readOnlyTabs.includes('spells')")
               ProgressBar(progress="{100}")
               +else()
-                ProgressBar(progress="{$spellProgress.progressPercentage}")
-                +if("$spellProgress.progressPercentage === 100")
+                ProgressBar(progress="{spellsTabProgressPercentage}")
+                +if("spellsTabComplete")
                   .button-container
                     button.mt-xs.gas-finalize-spells-btn(
                       type="button"
@@ -813,8 +799,7 @@
                     )
                       span {t('Footer.FinalizeSpells')}
                       i.right.ml-md(class="fas fa-chevron-right")
-                  +elseif("$isLevelUp")
-                    // Show skip button when spells are not complete in level-up mode
+                  +elseif("$isLevelUp && !($spellItemChoiceGrantProgress?.hasGrants && !$spellItemChoiceGrantProgress?.isComplete)")
                     .button-container
                       button.mt-xs.secondary(
                         type="button"
@@ -824,27 +809,6 @@
                       )
                         span {t('Footer.SkipSpells')}
                         i.right.ml-md(class="fas fa-chevron-right")
-
-        +if("$activeTab === 'feat-spells'")
-          .progress-container
-            .button-container
-              button.mt-xs(
-                type="button"
-                role="button"
-                on:mousedown="{handleCompleteFeatSpells}"
-                disabled="{$isProcessingFeatSpells}"
-              )
-                span {t('Complete')}
-                i.right.ml-md(class="fas fa-chevron-right")
-              +if("$isLevelUp")
-                button.mt-xs.secondary(
-                  type="button"
-                  role="button"
-                  on:mousedown="{handleSkipFeatSpells}"
-                  data-tooltip="{t('Skip')}"
-                )
-                  span {t('Skip')}
-                  i.right.ml-md(class="fas fa-chevron-right")
               
         +if("$activeTab === 'biography'")
           .progress-container
@@ -922,6 +886,45 @@
   gap: 10px
   justify-content: space-between
   align-items: center
+
+.footer-main
+  width: 100%
+
+.footer-name,
+.footer-actions
+  min-width: 0
+
+.footer-actions
+  .progress-container
+    width: 100%
+
+@media (max-width: 768px)
+  .footer-main.flexrow
+    flex-direction: column
+    flex-wrap: nowrap
+    align-items: stretch
+    gap: 0.75rem
+
+  .footer-name,
+  .footer-actions
+    flex: 1 1 auto
+    width: 100%
+    max-width: 100%
+
+  .footer-name-row.flexrow
+    flex-direction: column
+    flex-wrap: nowrap
+    align-items: stretch
+    gap: 0.35rem
+
+    .flex0
+      margin-left: 0
+      text-align: left
+
+  .character-name-label
+    line-height: 1.2rem
+    margin-bottom: 0.25rem
+
 label
   margin: 10px 0 0 0
 .spin

@@ -1,18 +1,136 @@
 import { get } from 'svelte/store';
-import { activeTab, tabs } from '~/src/stores/index';
+import { tick } from 'svelte';
+import { activeTab, tabs, isLevelUp, levelUpTabs, preAdvancementSelections, actorInGame } from '~/src/stores/index';
 import { MODULE_ID } from '~/src/helpers/constants';
 import { delay, prepareItemForDrop, dropItemOnCharacter, safeGetSetting, isAdvancementAutomationEnabled, getAdvancementAutomationConfig } from '~/src/helpers/Utility';
 import {
-  advancementStepRequiresPlayerChoice,
+  markAdvancementChoiceControlsSeen,
+  shouldAutoSkipAdvancementStep,
   shouldRunAdvancementAutoAdvance
 } from '~/src/helpers/advancementChoiceDetection';
 import { compatibleStartingEquipment } from '~/src/stores/startingEquipment';
 import { goldRoll } from '~/src/stores/storeDefinitions';
-import { preAdvancementSelections, actorInGame, isLevelUp } from '~/src/stores/index';
-import { clearPendingCreationWhenIdle } from '~/src/helpers/CharacterResume';
 import { savePendingSubclass, clearPendingSubclassIfDone } from '~/src/helpers/PendingSubclass';
 import { getWorkflowFSM, WORKFLOW_EVENTS } from '~/src/helpers/WorkflowStateMachine';
 import { getTestTimeouts } from '~/src/helpers/testTimeouts';
+
+const AUTO_SKIP_NEXT_FLASH_MS_DEFAULT = 450;
+
+function isAdvancementManagerApp(app) {
+  const id = String(app?.id || '');
+  const className = String(app?.constructor?.name || '');
+  return id.endsWith('-advancement') || className.includes('AdvancementManager');
+}
+
+/**
+ * True when a dnd5e Advancement Manager instance is still rendered.
+ * Leftover captured `.gas-advancements` DOM does not count: that node can
+ * remain after the manager closes, and treating it as open would hang the queue.
+ */
+export function isLiveAdvancementManagerRendered() {
+  const instances = globalThis.foundry?.applications?.instances;
+  if (instances && typeof instances.values === 'function') {
+    for (const app of instances.values()) {
+      if (isAdvancementManagerApp(app) && app.rendered) return true;
+    }
+  }
+
+  const windows = globalThis.ui?.windows;
+  if (windows && typeof windows === 'object') {
+    for (const app of Object.values(windows)) {
+      if (isAdvancementManagerApp(app) && app.rendered !== false) return true;
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    if (document.querySelector('.application.dnd5e2.advancement.manager, .advancement.manager')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function isAdvancementManagerOpen() {
+  if (isLiveAdvancementManagerRendered()) return true;
+
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    if (document.querySelector('.gas-advancements')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function retryAdvancementCapture() {
+  try {
+    globalThis.Hooks?.call?.('gas.captureAdvancement');
+  } catch (_) {
+    // Capture retry is best-effort when hooks are unavailable.
+  }
+}
+
+function actorStudioSheetOpen() {
+  return Boolean(
+    typeof document !== 'undefined'
+    && typeof document.querySelector === 'function'
+    && document.querySelector('#foundryvtt-actor-studio-pc-sheet')
+  );
+}
+
+export async function ensureAdvancementsPanelReady() {
+  if (!actorStudioSheetOpen()) return;
+
+  const levelUpMode = get(isLevelUp) === true;
+  const tabStore = levelUpMode ? levelUpTabs : tabs;
+  const currentTabs = get(tabStore) || [];
+  if (!currentTabs.find((tab) => tab.id === 'advancements')) {
+    tabStore.update((tabArray) => [...tabArray, { label: 'Advancements', id: 'advancements', component: 'Advancements' }]);
+  }
+  activeTab.set('advancements');
+
+  const threshold = safeGetSetting(MODULE_ID, 'advancementCaptureTimerThreshold', 300);
+  while (actorStudioSheetOpen()) {
+    await tick();
+    const panel = document.querySelector(
+      '#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .container .content, #foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .content'
+    );
+    if (panel) return;
+    await delay(threshold);
+  }
+}
+
+/**
+ * Highlight Next before auto-skip clicks it (selective mode only).
+ * Full Quench/debug automation clicks immediately.
+ * @param {JQuery} $button
+ * @param {{ animate: boolean }} options
+ */
+function clickAdvancementNavButton($button, { animate }) {
+  if (!$button?.length) return;
+
+  if (!animate) {
+    $button.click();
+    return;
+  }
+
+  const flashMs = safeGetSetting(MODULE_ID, 'autoSkipNextButtonFlashMs', AUTO_SKIP_NEXT_FLASH_MS_DEFAULT);
+  const raw = $button[0];
+  if (raw?.style?.setProperty) {
+    raw.style.setProperty('--gas-auto-skip-flash-ms', `${flashMs}ms`);
+  }
+  $button.addClass('gas-auto-skip-flash');
+  $button.attr('aria-busy', 'true');
+
+  setTimeout(() => {
+    $button.removeClass('gas-auto-skip-flash');
+    $button.removeAttr('aria-busy');
+    if ($button.length && !$button.prop('disabled')) {
+      $button.click();
+    }
+  }, flashMs);
+}
 
 /**
  * Class responsible for monitoring and managing the advancement process
@@ -29,7 +147,15 @@ export class AdvancementManager {
     // Allow injection of a custom DOM query function for testability
     this._getPanel = getPanel || (() => {
       if (typeof $ !== 'function') return null;
-      return $('#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .container .content');
+      // Prefer Advancements.svelte's .container .content; fall back to any .content
+      // under tab-content (same target captureAdvancement appends into).
+      const withContainer = $(
+        '#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .container .content'
+      );
+      if (withContainer?.length) return withContainer;
+      return $(
+        '#foundryvtt-actor-studio-pc-sheet .window-content main section.a .tab-content .content'
+      );
     });
   }
 
@@ -59,9 +185,18 @@ export class AdvancementManager {
       this._advancementPanelHadContent = true;
       return false;
     }
+    if (typeof document !== 'undefined' && document.querySelector?.('#foundryvtt-actor-studio-pc-sheet .gas-advancements')) {
+      this._advancementPanelHadContent = true;
+      return false;
+    }
     const proc = get(this.inProcessStore);
     const inFlight = proc && proc !== false;
     if (inFlight && !this._advancementPanelHadContent) {
+      return false;
+    }
+    // Restore re-renders the manager and can briefly empty the captured panel.
+    // That gap is not "advancements finished" while the manager is still open.
+    if (isLiveAdvancementManagerRendered()) {
       return false;
     }
     return true;
@@ -106,6 +241,9 @@ export class AdvancementManager {
         if (clickedThisPass) return;
 
         const $dialog = $(dialog);
+        // dnd5e 3.3.1 embeds typed <form> flows; 6.x ApplicationV2 stamps data-id/data-type
+        // on the flow form root in _onFirstRender. Prefer form[data-*] so enriched
+        // content links with unrelated data-type values are not mistaken for the flow.
         const idForm = $dialog.find('form[data-advancement-id], form[data-id]').first();
         const typeForm = $dialog.find('form[data-type]').first();
 
@@ -113,26 +251,68 @@ export class AdvancementManager {
           ? (idForm.attr('data-advancement-id') || idForm.attr('data-id') || null)
           : null;
 
-        const advancementType = (typeof typeForm?.attr === 'function')
+        let advancementType = (typeof typeForm?.attr === 'function')
           ? (typeForm.attr('data-type') || null)
           : null;
+
+        if (!advancementType) {
+          const knownTypes = [
+            'ItemChoice', 'ItemGrant', 'Trait', 'HitPoints', 'ScaleValue',
+            'AbilityScoreImprovement', 'Subclass', 'Feat', 'Size', 'ModifyItem'
+          ];
+          for (const knownType of knownTypes) {
+            if ($dialog.find(`[data-type="${knownType}"]`).length) {
+              advancementType = knownType;
+              break;
+            }
+          }
+        }
 
         const titleElement = $dialog.find('h3, h4, h2').first();
         const title = (typeof titleElement?.text === 'function')
           ? String(titleElement.text() || '').trim()
           : '';
 
+        // Resolve flow so #306 spell delegation / #219 subclass delegation
+        // apply during auto-skip on both creation and Level Up.
+        let flow = null;
+        try {
+          const currentProcess = get(this.inProcessStore);
+          const flows = currentProcess?.app?.flows;
+          if (advancementId && flows) {
+            if (typeof flows.get === 'function') {
+              flow = flows.get(advancementId) || null;
+            }
+            if (!flow && typeof flows.values === 'function') {
+              for (const candidate of flows.values()) {
+                if (candidate?.advancement?.id === advancementId) {
+                  flow = candidate;
+                  break;
+                }
+              }
+            }
+          }
+          if (!flow) {
+            flow = currentProcess?.app?.step?.flow ?? null;
+          }
+        } catch (flowError) {
+          window.GAS?.log?.w?.('[AUTO-ADVANCE] Failed to resolve advancement flow:', flowError);
+        }
+
         const context = {
           index,
           dialog,
           advancementId,
           advancementType,
-          title
+          title,
+          flow
         };
 
-        // Selective GM skip: leave steps that still need a player choice alone
-        if (!fullAutomation && advancementStepRequiresPlayerChoice($dialog, context)) {
-          window.GAS.log.d('[AUTO-ADVANCE] Player choice required; not auto-skipping', context);
+        // Selective GM skip: informational Next only — never after a choice step,
+        // never auto-Complete (#293 UX).
+        markAdvancementChoiceControlsSeen($dialog, context);
+        if (!fullAutomation && !shouldAutoSkipAdvancementStep($dialog, context, { allowComplete: false })) {
+          window.GAS.log.d('[AUTO-ADVANCE] Not auto-skipping step', context);
           return;
         }
 
@@ -150,7 +330,7 @@ export class AdvancementManager {
           return;
         }
 
-        const clickFirstEnabled = (selector) => {
+        const clickFirstEnabled = (selector, { animate = false } = {}) => {
           if (clickedThisPass) return false;
           const candidate = $dialog.find(selector).first();
           if (candidate.length && !candidate.prop('disabled')) {
@@ -167,7 +347,7 @@ export class AdvancementManager {
               return false;
             }
             
-            candidate.click();
+            clickAdvancementNavButton(candidate, { animate: Boolean(animate && !fullAutomation) });
             clickedThisPass = true;
             return true;
           }
@@ -175,13 +355,17 @@ export class AdvancementManager {
         };
 
         if (overrideAction === 'next') {
-          if (clickFirstEnabled('[data-action="next"]')) {
+          if (clickFirstEnabled('[data-action="next"]', { animate: !fullAutomation })) {
             window.GAS.log.d('[AUTO-ADVANCE] Override clicked next button in dialog', index);
             return;
           }
         }
 
         if (overrideAction === 'complete') {
+          if (!fullAutomation) {
+            window.GAS.log.d('[AUTO-ADVANCE] Selective mode will not auto-complete', context);
+            return;
+          }
           if (clickFirstEnabled('[data-action="complete"]')) {
             window.GAS.log.d('[AUTO-ADVANCE] Override clicked complete button in dialog', index);
             return;
@@ -222,14 +406,19 @@ export class AdvancementManager {
           }
           
           window.GAS.log.d('[AUTO-ADVANCE] Clicking next button in dialog', index);
-          nextButton.click();
+          clickAdvancementNavButton(nextButton, { animate: !fullAutomation });
           clickedThisPass = true;
           return; // Exit early after clicking next
         }
         
-        // If no next button, look for "complete" button
+        // If no next button, look for "complete" button (full automation only)
         const completeButton = $dialog.find('[data-action="complete"]').first();
         if (completeButton.length && !completeButton.prop('disabled')) {
+          if (!fullAutomation) {
+            window.GAS.log.d('[AUTO-ADVANCE] Selective mode will not auto-complete', context);
+            return;
+          }
+
           // Additional validation: check if the dialog still has valid advancement data
           const currentIdForm = $dialog.find('form[data-advancement-id], form[data-id]').first();
           const currentAdvancementId = (typeof currentIdForm?.attr === 'function')
@@ -253,7 +442,9 @@ export class AdvancementManager {
         const textButton = buttons.filter((_, btn) => {
           const $btn = $(btn);
           const text = $btn.text().toLowerCase().trim();
-          return text.includes('next') || text.includes('continue') || text.includes('complete') || text.includes('finish');
+          if (text.includes('next') || text.includes('continue')) return true;
+          if (!fullAutomation) return false;
+          return text.includes('complete') || text.includes('finish');
         }).first();
         
         if (textButton.length && !textButton.prop('disabled')) {
@@ -270,7 +461,9 @@ export class AdvancementManager {
           }
           
           window.GAS.log.d('[AUTO-ADVANCE] Clicking text-based button:', textButton.text().trim());
-          textButton.click();
+          const text = textButton.text().toLowerCase().trim();
+          const isNextLike = text.includes('next') || text.includes('continue');
+          clickAdvancementNavButton(textButton, { animate: !fullAutomation && isNextLike });
           clickedThisPass = true;
           return; // Exit early after clicking text button
         }
@@ -323,17 +516,47 @@ export class AdvancementManager {
    * off the close responsibility to the equipment selection process
    * @returns {Promise<void>}
    */
+  panelHasCapturedContent() {
+    const panel = this._getPanel();
+    const capturedHtml = typeof panel?.html === 'function' ? (panel.html()?.trim() ?? '') : '';
+    if (capturedHtml) return true;
+    return Boolean(
+      typeof document !== 'undefined'
+      && document.querySelector?.('#foundryvtt-actor-studio-pc-sheet .gas-advancements')
+    );
+  }
+
+  async waitForCapturedManagerOrClose() {
+    const threshold = safeGetSetting(MODULE_ID, 'advancementCaptureTimerThreshold', 300);
+    while (isAdvancementManagerOpen() && !this.panelHasCapturedContent()) {
+      retryAdvancementCapture();
+      await delay(threshold);
+    }
+  }
+
+  async waitForLiveAdvancementManagerClose() {
+    const threshold = safeGetSetting(MODULE_ID, 'advancementCaptureTimerThreshold', 300);
+    while (isLiveAdvancementManagerRendered()) {
+      retryAdvancementCapture();
+      await delay(threshold);
+    }
+  }
+
   async watchAdvancementManager() {
     await delay(safeGetSetting(MODULE_ID, 'advancementCaptureTimerThreshold', 300)); //- delay to allow for the items to be dropped
 
     //- if advancements are enabled handle advancement capture
     if (!safeGetSetting(MODULE_ID, 'disableAdvancementCapture', false)) {
+      retryAdvancementCapture();
+      if (!this.panelHasCapturedContent() && isAdvancementManagerOpen()) {
+        window.GAS.log.d('[ADVANCEMENT MANAGER] manager open without capture; retrying');
+        await this.waitForCapturedManagerOrClose();
+      }
+
       // Items with no advancements (or grants that never open a manager) never populate
       // the panel. Without this early exit, isTabContentEmpty waits forever for
       // _advancementPanelHadContent (#289 / #201).
-      const panel = this._getPanel();
-      const capturedHtml = typeof panel?.html === 'function' ? (panel.html()?.trim() ?? '') : '';
-      if (!capturedHtml) {
+      if (!this.panelHasCapturedContent()) {
         window.GAS.log.d('[ADVANCEMENT MANAGER] no advancement UI after capture window; continuing');
         this.monitoringPromise = null;
         return;
@@ -389,8 +612,6 @@ export class AdvancementManager {
     const inGameActor = get(actorInGame);
     const currentActor = inGameActor ? inGameActor : get(this.inProcessStore)?.actor;
     this.inProcessStore.set(false);
-    //- every queued item is done: the character is no longer resumable (no-op without the flag)
-    if (currentActor && !get(isLevelUp)) clearPendingCreationWhenIdle(currentActor);
     //- the queue ran to its end: a pending subclass that is on the actor now is no longer pending
     if (currentActor) clearPendingSubclassIfDone(currentActor);
   }
@@ -413,6 +634,9 @@ export class AdvancementManager {
     }
     // window.GAS.log.d('[ADVANCEMENT MANAGER] handling next item', next);
     // window.GAS.log.d('[ADVANCEMENT MANAGER] currentActor', currentActor);
+
+    await this.waitForLiveAdvancementManagerClose();
+    await ensureAdvancementsPanelReady();
     
     //- Drop Item on Actor
     const result = await dropItemOnCharacter(currentActor, item);
@@ -468,8 +692,35 @@ export class AdvancementManager {
 } 
 
 
+function closeAdvancementManagerApp(app) {
+  if (!app) return;
+  const id = String(app?.id || '');
+  const className = String(app?.constructor?.name || '');
+  if (!id.endsWith('-advancement') && !className.includes('AdvancementManager')) return;
+  try {
+    if (typeof app.close === 'function') {
+      app.close({ skipConfirmation: true });
+    }
+  } catch (_) {
+    // Closing is best-effort; DOM cleanup still runs below.
+  }
+}
+
 // Function to remove all elements with the specified class
 export const destroyAdvancementManagers = () => {
+    const instances = globalThis.foundry?.applications?.instances;
+    if (instances && typeof instances.values === 'function') {
+      for (const app of instances.values()) {
+        closeAdvancementManagerApp(app);
+      }
+    }
+    const windows = globalThis.ui?.windows;
+    if (windows && typeof windows === 'object') {
+      for (const app of Object.values(windows)) {
+        closeAdvancementManagerApp(app);
+      }
+    }
+
     // Select all elements with the class 'application dnd5e2 advancement manager'
     const elements = document.querySelectorAll('.application.dnd5e2.advancement.manager');
     console.log('destroyAdvancementManagers advancement managers', elements);
@@ -495,5 +746,8 @@ export function createTestAdvancementManager(store, inProcessStore, panelHtml = 
 
 export default {
   AdvancementManager,
-  destroyAdvancementManagers
+  destroyAdvancementManagers,
+  isAdvancementManagerOpen,
+  isLiveAdvancementManagerRendered,
+  ensureAdvancementsPanelReady
 };

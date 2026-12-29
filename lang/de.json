@@ -6,6 +6,13 @@
       "EquipmentSelectionNotViable": "Startausrüstung konnte nicht ausgewählt werden, da die ausgewählten Datentypen keine Startausrüstungsdaten enthalten."
     },
     "ActorStudio": "Actor Studio",
+    "Resume": {
+      "Title": "Unfertiger Charakter",
+      "Content": "Dieser Charakter ist nicht fertig. In Actor Studio vom aktuellen Stand fortfahren?",
+      "Continue": "In Actor Studio fortfahren",
+      "OpenSheet": "Bogen öffnen",
+      "Button": "In Actor Studio fortfahren"
+    },
     "CreateActor": "Akteur erstellen",
     "Cancel": "Abbrechen",
     "Dialog": {
@@ -27,6 +34,11 @@
     "Disabled": "Deaktiviert",
     "AbilityScores": "Attributswerte",
     "Advancements": "Weiterentwicklungen",
+    "AdvancementTab": {
+      "SpellChoiceDelegatedNotice": "Zauberauswahl für dieses Feature erfolgt im Tab Zauber.",
+      "SubclassDelegatedNoticeClass": "Die Unterklassenauswahl erfolgt im Tab Klasse.",
+      "SubclassDelegatedNoticeLevelUp": "Die Unterklassenauswahl erfolgt im Tab Stufenaufstieg."
+    },
     "Level": "Stufe",
     "LevelUp": {
       "Button": "Stufenaufstieg",
@@ -102,7 +114,32 @@
       },
       "Background": {
         "Title": "Hintergrund",
-        "Placeholder": "Hintergründe"
+        "Placeholder": "Hintergründe",
+        "Custom": {
+          "Open": "Eigenen Hintergrund erstellen",
+          "FormTitle": "Eigener Hintergrund",
+          "Name": "Name",
+          "Abilities": "Attribute (3 wählen)",
+          "Feat": "Ursprungstalent",
+          "FeatPlaceholder": "Ursprungstalent wählen",
+          "SkillA": "Fertigkeitsübung",
+          "SkillB": "Zweite Fertigkeitsübung",
+          "SkillPlaceholder": "Fertigkeit wählen",
+          "Tool": "Werkzeugübung",
+          "ToolPlaceholder": "Werkzeug wählen",
+          "GoldHint": "Dieser Hintergrund gewährt 50 GM. Startausrüstung kann danach vom Gold gekauft werden.",
+          "Create": "Hintergrund erstellen",
+          "Loading": "Optionen für eigene Hintergründe werden geladen…",
+          "LoadFailed": "Optionen für eigene Hintergründe konnten nicht geladen werden.",
+          "NoOriginFeats": "In den konfigurierten Talentquellen wurden keine Ursprungstalente gefunden.",
+          "NoTools": "Keine Werkzeugübungen verfügbar.",
+          "Invalid": "Fülle alle Felder aus, bevor der eigene Hintergrund erstellt wird.",
+          "Disabled": "Das Erstellen eigener Hintergründe ist deaktiviert.",
+          "NoGm": "Ein Spielleiter muss verbunden sein, um einen eigenen Hintergrund zu erstellen.",
+          "CreateFailed": "Der eigene Hintergrund konnte nicht erstellt werden.",
+          "WorldGroup": "Eigene Hintergründe",
+          "FolderName": "Actor Studio – Eigene Hintergründe"
+        }
       },
       "Equipment": {
         "Title": "Ausrüstung"
@@ -192,13 +229,33 @@
         "Name": "Weiterentwicklungs-Tab deaktivieren",
         "Hint": "Verhindert, dass Weiterentwicklungen im Weiterentwicklungs-Tab erfasst werden. Stattdessen erscheinen sie als Standardsystem – also in einem Dialogfenster. (Hinweis: Dies ist nur für Debugging-Zwecke gedacht – Actor Studio ist deaktiviert kaum sinnvoll.)"
       },
+      "hitPointAdvancementMode": {
+        "Name": "Trefferpunkte-Weiterentwicklung",
+        "Hint": "Steuert Trefferpunkte beim Stufenaufstieg. Auswahl erlauben lässt den Spieler wählen. Durchschnitt erzwingen wählt und sperrt den Durchschnitt. Wurf erzwingen sperrt den Durchschnitt, sodass gewürfelt werden muss. Wurf erzwingen (Auto) klickt zusätzlich automatisch auf Würfeln.",
+        "Choices": {
+          "allow": "Auswahl erlauben",
+          "average": "Durchschnitt erzwingen",
+          "roll": "Wurf erzwingen",
+          "rollAuto": "Wurf erzwingen (Auto)"
+        }
+      },
       "forceTakeAverageHitPoints": {
         "Name": "Durchschnittliche Trefferpunkte erzwingen",
-        "Hint": "Wenn aktiviert, erzwingt Actor Studio beim Stufenaufstieg der Trefferpunkte die Option „Durchschnitt nehmen“."
+        "Hint": "Veraltete Einstellung. Bevorzuge Trefferpunkte-Weiterentwicklung. Wenn aktiviert und die neue Einstellung „Auswahl erlauben“ ist, erzwingt Actor Studio den Durchschnitt."
       },
       "autoSkipNonChoiceAdvancements": {
         "Name": "Auswahlfreie Weiterentwicklungen überspringen",
-        "Hint": "Wenn aktiviert, überspringt Actor Studio automatisch Weiterentwicklungsschritte ohne Spielerauswahl (z. B. Skalenwerte oder feste Item-Grants). Schritte mit auswählbaren Optionen bleiben beim Spieler. Standardmäßig aus."
+        "Hint": "Wenn aktiviert, klickt Actor Studio automatisch auf Weiter bei rein informativen Schritten (z. B. Skalenwert, feste Größe oder feste Item-Grants). Schritte mit Spielerentscheidung warten immer auf ein explizites Weiter – auch nach getroffener Auswahl. Abschließen wird nie automatisch geklickt. Standardmäßig aus."
+      },
+      "autoSkipNextButtonFlashMs": {
+        "Name": "Auto-Skip Weiter-Hervorhebung (ms)",
+        "Hint": "Wie lange die Weiter-Schaltfläche hervorgehoben wird, bevor Auto-Skip sie klickt, damit Spieler den Fortschritt sehen. Nur aktiv, wenn „Auswahlfreie Weiterentwicklungen überspringen“ eingeschaltet ist."
+      },
+      "playerAdvancementSelectionGuardrails": {
+        "Name": "Spielerschutz",
+        "Hint": "Wenn aktiviert, bleiben Weiter und Abschließen gesperrt (rot, durchgestrichen), bis alle Pflichtauswahlen bei Weiterentwicklungen getroffen wurden. Optionale Auswahlen sind nicht erforderlich. Standardmäßig aus.",
+        "BlockedTooltip": "Triff zuerst alle Pflichtauswahlen, bevor du fortfährst.",
+        "BlockedNotification": "Triff zuerst alle Pflichtauswahlen bei Weiterentwicklungen, bevor du fortfährst."
       },
       "DisableOtherActorCreationOptionsForPlayers": {
         "Name": "Andere „Akteur erstellen“-Schaltfläche deaktivieren",
@@ -307,6 +364,10 @@
         "Name": "Nicht-Spielleiter können nur Spielercharaktere erstellen",
         "Hint": "Wenn aktiviert, können Nicht-Spielleiter nur Spielercharaktere und keine anderen Akteurstypen erstellen"
       },
+      "AllowCustomBackgroundCreation": {
+        "Name": "Eigene Hintergründe erlauben",
+        "Hint": "Wenn aktiviert, kann die Charaktererstellung nach den 2024-Regeln auf dem Hintergrund-Tab einen eigenen Hintergrund anlegen. Der Hintergrund wird als Welt-Gegenstand gespeichert."
+      },
       "WindowX": {
         "Name": "Breite des Actor-Studio-Anwendungsfensters",
         "Hint": "Anfangsbreite des Fensters festlegen"
@@ -371,6 +432,10 @@
       "ShowLevelPreviewDropdown": {
         "Name": "Dropdown für Stufenvorschau anzeigen (Volk, Hintergrund, Klasse)",
         "Hint": "Wenn aktiviert, wird z. B. im Klassen-Tab ein Dropdown für die Stufenvorschau angezeigt, mit dem Benutzer Weiterentwicklungen auf verschiedenen Stufen ansehen können. Wenn deaktiviert, wird das Dropdown ausgeblendet, um Verwirrung beim Erstellen höherstufiger Charaktere zu vermeiden."
+      },
+      "CollapseDefaultDescriptionSections": {
+        "Name": "[+]-Beschreibungsabschnitte einklappen",
+        "Hint": "Wenn aktiviert, starten Beschreibungsüberschriften mit [+] in Actor Studio eingeklappt. Überschriften mit [-] bleiben geöffnet."
       },
       "CharacterCreationTabOrder": {
         "Name": "Reihenfolge der Tabs zur Charaktererstellung",
@@ -629,23 +694,15 @@
       "MaxLvl": "Max. Zauberstufe",
       "Spells": "Zauber",
       "Cantrips": "Zaubertricks",
-      "Level": "Stufe"
-    },
-    "FeatSpells": {
-      "Title": "Talent-Zauberauswahl",
-      "Description": "Einige deiner Talente gewähren Zugriff auf zusätzliche Zauber. Bitte wähle die erforderlichen Zauber für jedes Talent aus.",
-      "Loading": "Talentanforderungen werden geladen …",
-      "Error": "Fehler beim Laden der Talent-Zauberanforderungen: {error}",
-      "NoRequirements": "Es sind keine Talent-Zauberauswahlen erforderlich.",
-      "ChooseCount": "{count} auswählen",
-      "ManualReview": "Dieses Talent erfordert eine manuelle Überprüfung. Bitte füge die Zauber nach Abschluss des Stufenaufstiegs manuell hinzu.",
-      "LoadingSpells": "Verfügbare Zauber werden geladen …",
-      "Complete": "Abschließen",
-      "Skip": "Überspringen",
-      "Retry": "Erneut versuchen",
-      "SelectedSpells": "Ausgewählte Zauber",
-      "AvailableSpells": "Verfügbare Zauber",
-      "NoSpellsSelected": "Keine Zauber ausgewählt"
+      "Level": "Stufe",
+      "School": "Schule",
+      "Activation": "Aktivierung",
+      "Components": "Komponenten",
+      "FeatureSpellGrants": "Feature spell grants",
+      "FeatureSpellGrantsHint": "Select spells granted by feats and features (for example Magic Initiate). These are separate from your class spell picks.",
+      "FeatureSpellGrantsRequired": "Finish feature spell selections before skipping or finalizing.",
+      "GrantSelectionComplete": "Selection complete for this grant.",
+      "Remove": "Remove"
     },
     "FeatSelector": {
       "Title": "Talent auswählen",
@@ -673,6 +730,10 @@
       "nec": "Nekromantie",
       "trs": "Verwandlung"
     },
-    "Cantrip": "Zaubertrick"
+    "Cantrip": "Zaubertrick",
+    "Layout": {
+      "ResizeColumns": "Ziehen, um die Spaltenbreite zu ändern",
+      "ResetColumns": "Spaltenbreiten zurücksetzen"
+    }
   }
 }

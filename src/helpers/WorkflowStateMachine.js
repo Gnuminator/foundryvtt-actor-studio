@@ -9,6 +9,8 @@ import { handleAdvancementCompletion } from '~/src/lib/workflow.js';
 import { destroyAdvancementManagers } from '~/src/helpers/AdvancementManager';
 import { getSpellLimitsForClassLevel } from '~/src/helpers/spellProgression';
 import { fillSpellSlots } from '~/src/helpers/fillSpellSlots';
+import { hasPendingSpellItemChoiceGrants } from '~/src/helpers/spellItemChoiceGrants';
+import { markActorStudioCreationComplete } from '~/src/helpers/incompleteActor';
 import Finity from 'finity';
 
 function classHasSpellSelectionAtLevel(classIdentifier, level, rulesVersion) {
@@ -82,7 +84,7 @@ export const workflowFSMContext = {
   _shouldShowSpellSelection: function (inGameActor) {
     const enableSpellSelection = safeGetSetting(MODULE_ID, 'enableSpellSelection', false);
     if (!enableSpellSelection) return false;
-    
+
     // Always prioritize the passed inGameActor parameter if it's provided and valid
     let actorForDecision = inGameActor;
     
@@ -98,6 +100,12 @@ export const workflowFSMContext = {
     }
     
     if (!actorForDecision) return false;
+
+    // Feature/feat spell ItemChoice grants (#176) — e.g. Magic Initiate on a non-caster
+    if (hasPendingSpellItemChoiceGrants(actorForDecision)) {
+      window.GAS.log.d('[WORKFLOW] Showing spell selection for pending feature spell grants');
+      return true;
+    }
     
     // Check for spellcasting in multiple ways:
     // 1. Class-based spellcasting (base classes like Wizard, Cleric)
@@ -622,12 +630,32 @@ export function createWorkflowStateMachine() {
         
         const { actor } = workflowFSMContext;
         if (actor) {
+          const refreshedActor = actor?.id ? (game.actors?.get(actor.id) || actor) : actor;
+          markActorStudioCreationComplete(refreshedActor).catch((error) => {
+            window.GAS?.log?.w?.('[WORKFLOW] Failed to mark Actor Studio creation complete', error);
+          });
+          const ownerName = game.user?.name ?? null;
+
+          // Broadcast after level-1 creation + advancements are fully done.
+          // Distinct from Foundry createActor (compendium imports, etc.).
+          // https://github.com/geoidesic/foundryvtt-actor-studio/issues/317
+          window.GAS.log.d('[WORKFLOW] Firing gas.actorCreated', {
+            actorId: refreshedActor?.id,
+            actorName: refreshedActor?.name,
+            ownerName
+          });
+          Hooks.call('gas.actorCreated', {
+            actor: refreshedActor,
+            actorName: refreshedActor?.name ?? null,
+            ownerName,
+            actorId: refreshedActor?.id ?? null
+          });
+
           // Open actor sheet respecting the configured default from Core Settings.
           // Mirror the level-up v14 approach: explicitly apply the default sheet class
           // so users who have configured a non-dnd5e default (e.g. Tidy5e) see the
           // correct sheet after character creation on all Foundry versions.
           (async () => {
-            const refreshedActor = actor?.id ? (game.actors?.get(actor.id) || actor) : actor;
             await fillSpellSlots(refreshedActor); // new heroes start with full spell slots
             try {
               const defaultSheetId = resolveDefaultActorSheetId(refreshedActor);

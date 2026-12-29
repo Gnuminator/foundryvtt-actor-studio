@@ -2,13 +2,14 @@
     "id": "foundryvtt-actor-studio",
     "title": "[Aardvark Games] Actor Studio (AI Tool fork)",
     "description": "Easily create Heroes, Villains and everything in between.",
-    "version": "2.12.1-aitool.2",
+    "version": "2.15.1-aitool.1",
     "styles": [
         "dist/style.css"
     ],
     "esmodules": [
         "index.js"
     ],
+    "socket": true,
     "languages": [
         {
             "lang": "en",
@@ -31,7 +32,7 @@
     ],
     "url": "https://github.com/Gnuminator/foundryvtt-actor-studio",
     "manifest": "https://github.com/Gnuminator/foundryvtt-actor-studio/releases/latest/download/module.json",
-    "download": "https://github.com/Gnuminator/foundryvtt-actor-studio/releases/download/2.12.1-aitool.2/module.zip",
+    "download": "https://github.com/Gnuminator/foundryvtt-actor-studio/releases/download/2.15.1-aitool.1/module.zip",
     "authors": [
         {
             "name": "Noel da Costa",
@@ -62,7 +63,7 @@
                 "type": "system",
                 "compatibility": {
                     "minimum": "3.0.0",
-                    "verified": "6.0.3",
+                    "verified": "6.1.2",
                     "maximum": "6.999.999"
                 }
             }
