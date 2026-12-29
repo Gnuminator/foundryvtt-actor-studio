@@ -101,7 +101,8 @@ export const stepText = (root) => {
  */
 export const guardChoiceButtons = (element, isAutomated = () => false) => {
   const root = element?.[0] ?? element;
-  if (!root || root.dataset?.gasChoiceGuard) return;
+  // an empty jQuery object arrives when the manager window has no element yet
+  if (!root?.dataset || !root.addEventListener || root.dataset.gasChoiceGuard) return;
   root.dataset.gasChoiceGuard = '1';
   let override = false;
   let asking = false;

@@ -103,6 +103,12 @@ describe('guardChoiceButtons', () => {
   });
 });
 
+describe('guardChoiceButtons without a window element', () => {
+  it('ignores an empty jQuery object instead of throwing', () => {
+    expect(() => guardChoiceButtons({ length: 0 })).not.toThrow();
+  });
+});
+
 describe('markBackgroundSkills', () => {
   const background = { advancement: { byType: { Trait: [{ configuration: { grants: new Set(['skills:ins', 'tool:thief']) } }] } } };
   const el = (value) => ({ value, textContent: value, dataset: { key: value } });
