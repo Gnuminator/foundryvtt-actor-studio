@@ -94,7 +94,7 @@ Upstream 2.12.1 was merged into `aitool/fixes` (a merge, not a rebase: about 70 
 
 Spells added by the Spells tab keep their effect ids, so Bless, Guidance and the like can be applied from the chat card (`src/helpers/spellItemData.js`, test `src/tests/spell-item-data.test.js`). Spells added by earlier versions stay broken until removed and added again.
 
-## 2.15.1-aitool.1 (trial merge)
+## 2.15.1-aitool.1 (2026-12-29)
 
 Upstream 2.15.1 merged. The numbered list above has changed as follows:
 
