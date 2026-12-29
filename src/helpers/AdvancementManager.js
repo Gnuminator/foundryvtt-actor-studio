@@ -144,6 +144,8 @@ export class AdvancementManager {
     this.clickedLastTime = false; // Flag to prevent consecutive clicks that could trigger errors
     /** True once the advancements panel has had captured DOM; avoids treating pre-capture emptiness as "done" (race on fast hosts e.g. Foundry 14). */
     this._advancementPanelHadContent = false;
+    /** Counts cancels; a run started before the last one must not touch the queue or the actor again. */
+    this.generation = 0;
     // Allow injection of a custom DOM query function for testability
     this._getPanel = getPanel || (() => {
       if (typeof $ !== 'function') return null;
@@ -202,7 +204,18 @@ export class AdvancementManager {
     return true;
   }
 
-  checkTabContent(resolve, tabName = 'advancements', timeout = 600) {
+  /**
+   * Abandons the run in progress (Actor Studio closed, or about to be reopened). Its wait is
+   * dropped, so a later run cannot join it and both pull from the one queue at the same time.
+   */
+  cancel() {
+    this.generation += 1;
+    this.monitoringPromise = null;
+    this.inProcessStore.set(false);
+  }
+
+  checkTabContent(resolve, tabName = 'advancements', timeout = 600, generation = this.generation) {
+    if (generation !== this.generation) return; // cancelled: never resolves
     if (this.isTabContentEmpty(tabName)) {
       this.clickedLastTime = false; // Reset flag when tab becomes empty
       resolve();
@@ -212,7 +225,7 @@ export class AdvancementManager {
         this.autoAdvanceSteps();
       }
       if (!this.stopAutoAdvance) {
-        setTimeout(() => this.checkTabContent(resolve, tabName, timeout), timeout);
+        setTimeout(() => this.checkTabContent(resolve, tabName, timeout, generation), timeout);
       }
     }
   };
@@ -543,7 +556,9 @@ export class AdvancementManager {
   }
 
   async watchAdvancementManager() {
+    const generation = this.generation;
     await delay(safeGetSetting(MODULE_ID, 'advancementCaptureTimerThreshold', 300)); //- delay to allow for the items to be dropped
+    if (generation !== this.generation) return;
 
     //- if advancements are enabled handle advancement capture
     if (!safeGetSetting(MODULE_ID, 'disableAdvancementCapture', false)) {
@@ -551,6 +566,7 @@ export class AdvancementManager {
       if (!this.panelHasCapturedContent() && isAdvancementManagerOpen()) {
         window.GAS.log.d('[ADVANCEMENT MANAGER] manager open without capture; retrying');
         await this.waitForCapturedManagerOrClose();
+        if (generation !== this.generation) return;
       }
 
       // Items with no advancements (or grants that never open a manager) never populate
@@ -571,6 +587,7 @@ export class AdvancementManager {
       
       // Add a delay before removing the tab to allow dialogs to properly close
       await delay(500);
+      if (generation !== this.generation) return;
       
       // Remove the advancement tab after it becomes empty
       this.removeAdvancementTab();
@@ -622,6 +639,7 @@ export class AdvancementManager {
    * @returns {Promise<Object>} The result of processing the item
    */
   async handleNextItem(next) {
+    const generation = this.generation;
     this.inProcessStore.set(next);
     this.store.remove(next.id);
     const item = await prepareItemForDrop(next);
@@ -637,6 +655,7 @@ export class AdvancementManager {
 
     await this.waitForLiveAdvancementManagerClose();
     await ensureAdvancementsPanelReady();
+    if (generation !== this.generation) return undefined; // cancelled: drop nothing
     
     //- Drop Item on Actor
     const result = await dropItemOnCharacter(currentActor, item);
@@ -650,16 +669,19 @@ export class AdvancementManager {
   /**
    * Advances the queue to process all items
    * Will open the Advancements tab if it's required and not already open
+   * A cancelled run never settles, so whoever awaits it (an abandoned workflow) does not go on.
    * @returns {Promise<boolean>}
    */
   async advanceQueue() {
     window.GAS.log.d('[ADVANCEMENT MANAGER] advancing queue of length', get(this.store).length);
+    const generation = this.generation;
+    const cancelled = () => generation !== this.generation;
     try {
       //- level-up with a subclass still to come: remember it on the actor in case the window is closed first
       const queuedSub = get(this.store).find(q => q.id === 'characterSubClass' && q.isLevelUp);
       if (queuedSub?.actor && queuedSub.itemData?.uuid) await savePendingSubclass(queuedSub.actor, queuedSub.itemData);
       // Process all items in the queue
-      while (get(this.store).length > 0) {
+      while (!cancelled() && get(this.store).length > 0) {
         const currentStore = get(this.store);
         const next = currentStore[0];
         
@@ -670,17 +692,20 @@ export class AdvancementManager {
         //- handle next item
         window.GAS.log.d('[ADVANCEMENT MANAGER] handling next item', next);
         const result = await this.handleNextItem(next);
+        if (cancelled()) break;
   
         //- set the advancement manager watcher for this item
         window.GAS.log.d('[ADVANCEMENT MANAGER] setting advancement manager watcher');
         await this.watchAdvancementManager();
       }
+      if (cancelled()) return new Promise(() => {});
   
       //- handle empty queue after processing all items
       window.GAS.log.d('[ADVANCEMENT MANAGER] queue is empty, handling empty queue');
       this.handleEmptyQueue();
       return true;
     } catch (error) {
+      if (cancelled()) return new Promise(() => {});
       window.GAS.log.e('[ADVANCEMENT MANAGER] advanceQueue failed:', error);
       console.error('[GAS_LEVELUP_FSM_TRACE] advanceQueue_failed', {
         message: error?.message || String(error),

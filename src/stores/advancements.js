@@ -75,6 +75,12 @@ export const advancementQueueStore = () => {
     return await advancementManager.advanceQueue();
   };
 
+  /** Empties the queue and abandons the run that was working on it. */
+  storeObj.cancel = function () {
+    advancementManager.cancel();
+    set([]);
+  };
+
   return storeObj;
 };
 

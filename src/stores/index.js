@@ -261,7 +261,7 @@ export function resetStores() {
   preAdvancementSelections.set({}); //- void
   levelUpPreAdvancementSelections.set({}); //- void
   levelUpInProgress.set(false); //- boolean
-  dropItemRegistry.removeAll(); //- void
+  dropItemRegistry.cancel(); //- empties the queue and stops a run left over from a closed window
   clearGoldChoices(); //- void
   clearEquipmentSelections(); //- void
   clearStartingEquipment(); //- void
